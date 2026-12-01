@@ -95,10 +95,7 @@ function rateLimit(max, windowMs) {
     arr.push(now); hits.set(key, arr); next();
   };
 }
-// Render's filesystem is wiped on every restart, spin-down and deploy unless a disk is mounted and DATA_DIR points at it.
-const EPHEMERAL_HOST = !!process.env.RENDER && !process.env.DATA_DIR;
-if (EPHEMERAL_HOST) console.warn('WARNING: running on Render without DATA_DIR. Accounts, playlists and music are lost on every restart. Attach a persistent disk and set DATA_DIR (see DEPLOY-RENDER.md).');
-app.get('/health', (_req, res) => res.json({ ok: true, time: Date.now(), persistentStorage: !EPHEMERAL_HOST }));
+app.get('/health', (_req, res) => res.json({ ok: true, time: Date.now() }));
 app.get('/api/library', requireAuth, (req, res) => res.json([...tracks.values()].filter(t => canSee(req.user.id, t)).map(t => pubTrack(t, req.user.id))));
 app.post('/api/library', rateLimit(12, 60 * 60 * 1000), requireAuth, express.raw({ type: '*/*', limit: '50mb' }), (req, res) => {
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'Choose a non-empty audio file.' });
@@ -188,13 +185,13 @@ for (const [route, [file, type]] of Object.entries(STATIC_FILES)) {
 const server = http.createServer(app);
 const io = new Server(server);
 const rand = (n = 6) => crypto.randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n).toUpperCase();
-const publicUser = u => ({ id: u.id, name: u.name, online: !!u.online, tz: u.tz || '', status: u.status || null });
+const publicUser = u => ({ id: u.id, name: u.name, online: !!u.online });
 const partnerOf = uid => { const u = users.get(uid); return u?.partnerId ? users.get(u.partnerId) : null; };
 // A library track belongs to the account that uploaded it and is shared with that account's partner only.
 const canSee = (uid, t) => !!t && !!t.uploadedBy && (t.uploadedBy === uid || partnerOf(uid)?.id === t.uploadedBy);
 const visibleTrack = (uid, id) => { const t = id ? tracks.get(String(id)) : null; return canSee(uid, t) ? t : null; };
 const pubTrack = (t, uid) => { if (!t) return t; const { hash, uploadedBy, ...pub } = t; if (uid) pub.mine = uploadedBy === uid; return pub; };
-const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [], countdown: pr.data.countdown || null, since: pr.data.since || '', pings: (pr.data.pings || []).slice(-10) });
+const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [] });
 const notifyPartner = (uid, event) => { const p = partnerOf(uid); if (p) io.to('user:' + p.id).emit(event); };
 const notifyLibrary = uid => { io.to('user:' + uid).emit('library:changed'); notifyPartner(uid, 'library:changed'); };
 // Push the couple's shared lists (and each person's history) after a change made outside a socket handler.
@@ -248,11 +245,10 @@ const pairKey = (a, b) => [a, b].sort().join(':');
 function pairOf(uid) {
   const partner = partnerOf(uid); if (!partner) return null;
   const key = pairKey(uid, partner.id);
-  if (!pairs.has(key)) pairs.set(key, { favorites: [], playlists: [], notes: [], queue: [], countdown: null, since: '', pings: [] });
+  if (!pairs.has(key)) pairs.set(key, { favorites: [], playlists: [], notes: [], queue: [] });
   const data = pairs.get(key);
   if (!Array.isArray(data.notes)) data.notes = []; // migrate existing pair data
   if (!Array.isArray(data.queue)) data.queue = [];
-  if (!Array.isArray(data.pings)) data.pings = [];
   return { key, data, partner };
 }
 // Normalises a song reference: either a library track (trackId) or metadata-only (shared from any player).
@@ -271,108 +267,11 @@ function cleanItem(i, uid) {
 }
 function activeSessionOf(uid) { return [...sessions.values()].find(s => s.active && (s.a === uid || s.b === uid)) || null; }
 
-// ---- Notifications, widget data, one-tap pings over REST ----
-const push = require('./push')({ users, saveData, dataDir: DATA_DIR });
-const PING_TEXT = { think: ['💗', 'is thinking of you'], miss: ['🥺', 'misses you'], morning: ['☀️', 'says good morning'], night: ['🌙', 'says good night'] };
-function sendPing(me, kind) {
-  const pr = pairOf(me.id); if (!pr) return { ok: false, error: 'Pair with someone first.' };
-  kind = String(kind || ''); if (!PING_TEXT[kind]) return { ok: false, error: 'Unknown message.' };
-  const ping = { from: me.id, fromName: me.name, kind, at: Date.now() };
-  pr.data.pings = [...(pr.data.pings || []), ping].slice(-30);
-  saveData(); pushSharedFor(me.id);
-  io.to('user:' + pr.partner.id).emit('ping:received', ping);
-  const [emoji, text] = PING_TEXT[kind];
-  push.notify(pr.partner, { title: `${me.name} ${emoji}`, body: text[0].toUpperCase() + text.slice(1), tag: 'ping' }).catch(() => {});
-  return { ok: true, delivered: !!pr.partner.online };
-}
-app.post('/api/ping', rateLimit(30, 60_000), requireAuth, (req, res) => { const r = sendPing(req.user, req.body?.kind); res.status(r.ok ? 200 : 400).json(r); });
-app.get('/api/push/key', async (_req, res) => { await push.ready; res.json({ publicKey: push.publicKey(), fcm: push.fcmEnabled }); });
-app.post('/api/push/subscribe', rateLimit(30, 60 * 60 * 1000), requireAuth, (req, res) => { const r = push.addWebSub(req.user, req.body?.subscription); res.status(r.ok ? 200 : 400).json(r); });
-app.post('/api/push/fcm', rateLimit(30, 60 * 60 * 1000), requireAuth, (req, res) => { const r = push.addFcmToken(req.user, req.body?.token); res.status(r.ok ? 200 : 400).json(r); });
-app.post('/api/push/unsubscribe', rateLimit(30, 60 * 60 * 1000), requireAuth, (req, res) => { push.remove(req.user, { endpoint: String(req.body?.endpoint || ''), all: !!req.body?.all }); res.json({ ok: true }); });
-// Compact snapshot for the Android home-screen widget (the widget polls it with the account token).
-app.get('/api/widget', rateLimit(240, 60 * 60 * 1000), requireAuth, (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const me = req.user, partner = partnerOf(me.id); if (!partner) return res.json({ paired: false });
-  const pr = pairOf(me.id), st = states.get(partner.id), last = (pr.data.pings || []).slice(-1)[0] || null;
-  const live = st?.track && partner.online && Date.now() - st.serverTime < 60_000 ? st : null;
-  res.json({
-    paired: true, name: partner.name, online: !!partner.online, tz: partner.tz || '', status: partner.status || null,
-    nowPlaying: live ? { title: live.track.title || '', artist: live.track.artist || '', isPlaying: !!live.isPlaying } : null,
-    countdown: pr.data.countdown || null, since: pr.data.since || '',
-    lastPing: last ? { kind: last.kind, fromName: last.fromName, mine: last.from === me.id, at: last.at } : null, serverTime: Date.now()
-  });
-});
-// "Today / tomorrow" reminders for the shared countdown, sent at REMINDER_HOUR (default 8:00) in each person's own time zone.
-const REMINDER_HOUR = process.env.REMINDER_HOUR === undefined ? 8 : Number(process.env.REMINDER_HOUR);
-function localDayHour(tz, ms) {
-  try {
-    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(ms)).map(x => [x.type, x.value]));
-    return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
-  } catch { return localDayHour('UTC', ms); }
-}
-function runCountdownReminders(now = Date.now()) {
-  for (const [key, data] of pairs) {
-    const c = data.countdown; if (!c?.date) continue;
-    const [a, b] = key.split(':');
-    for (const [uid, other] of [[a, b], [b, a]]) {
-      const u = users.get(uid); if (!u || u.partnerId !== other) continue;
-      const { day, hour } = localDayHour(u.tz, now); if (hour < REMINDER_HOUR) continue;
-      const kind = c.date === day ? 'today' : c.date === localDayHour(u.tz, now + 86_400_000).day ? 'tomorrow' : null; if (!kind) continue;
-      const mark = `${c.date}:${kind}`; data.reminded = data.reminded || {}; if (data.reminded[uid] === mark) continue;
-      data.reminded[uid] = mark; saveData();
-      push.notify(u, kind === 'today' ? { title: `🎉 Today: ${c.label}`, body: 'The wait is over.', tag: 'countdown' } : { title: `⏳ Tomorrow: ${c.label}`, body: 'One more sleep.', tag: 'countdown' }).catch(() => {});
-    }
-  }
-}
-setInterval(runCountdownReminders, Number(process.env.REMINDER_INTERVAL_MS) || 3_600_000).unref();
-
-// ---- Staying signed in ----
-// The token lives in the browser's localStorage AND in an HttpOnly cookie, so clearing one does not log anyone out.
-// If the server itself forgot the account (data reset), /api/restore re-creates it from what the phone still holds.
-const cookieToken = req => (String(req.headers.cookie || '').match(/(?:^|;\s*)sp_session=([0-9a-f]{64})/i) || [])[1] || '';
-function setSessionCookie(req, res, token) {
-  res.append('Set-Cookie', `sp_session=${token}; Max-Age=${365 * 24 * 3600}; Path=/; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`);
-}
-app.get('/api/session', rateLimit(60, 60 * 60 * 1000), (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const token = cookieToken(req), u = userForToken(token);
-  if (!u) return res.status(401).json({ error: 'No saved session.' });
-  setSessionCookie(req, res, token);
-  res.json({ userId: u.id, token, code: u.code, name: u.name, partnerId: u.partnerId || null });
-});
-app.post('/api/restore', rateLimit(30, 60 * 60 * 1000), (req, res) => {
-  const b = req.body || {}, id = String(b.userId || ''), token = String(b.token || '');
-  if (!/^u_[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(token)) return res.status(400).json({ error: 'Invalid account data.' });
-  const hash = tokenHash(token), existing = users.get(id);
-  let user = existing;
-  if (existing) {
-    if (existing.tokenHash !== hash) return res.status(409).json({ error: 'This account id belongs to someone else.' });
-  } else {
-    if (tokenIndex.has(hash)) return res.status(409).json({ error: 'This sign-in is already in use.' });
-    let code = String(b.code || '').toUpperCase();
-    if (!/^[0-9A-F]{6}$/.test(code) || [...users.values()].some(u => u.code === code)) code = rand();
-    user = { id, name: String(b.name || 'Listener').trim().slice(0, 30) || 'Listener', tokenHash: hash, code, partnerId: null, online: false };
-    users.set(id, user); tokenIndex.set(hash, id);
-  }
-  // Re-link the couple only when both sides claim each other, each proving itself with its own token.
-  const pid = String(b.partnerId || '');
-  if (!user.partnerId && pid && pid !== id) {
-    const other = users.get(pid);
-    if (other && (other.partnerId === id || (!other.partnerId && other.wantsPartner === id))) {
-      user.partnerId = pid; other.partnerId = id; delete user.wantsPartner; delete other.wantsPartner;
-    } else if (!other) user.wantsPartner = pid;
-  }
-  saveData(); setSessionCookie(req, res, token);
-  res.json({ userId: user.id, token, code: user.code, name: user.name, partnerId: user.partnerId || null, restored: !existing });
-});
-
 app.post('/api/users', rateLimit(10, 60 * 60 * 1000), (req, res) => {
   const name = String(req.body?.name || 'Listener').trim().slice(0, 30) || 'Listener';
   const token = crypto.randomBytes(32).toString('hex');
   const user = { id: 'u_' + crypto.randomUUID(), name, tokenHash: tokenHash(token), code: rand(), partnerId: null, online: false };
   users.set(user.id, user); tokenIndex.set(user.tokenHash, user.id); saveData();
-  setSessionCookie(req, res, token);
   res.status(201).json({ userId: user.id, token, code: user.code, name: user.name });
 });
 
@@ -420,7 +319,6 @@ io.on('connection', socket => {
     sessions.set(sess.id, sess);
     socket.join('session:' + sess.id);
     io.to('user:' + partner.id).emit('session:invite', { session: sess, from: publicUser(me), item: openSession.item || null });
-    push.notify(partner, { title: `${me.name} wants to listen together 🎧`, body: openSession.item?.title ? `Join them: ${openSession.item.title}` : 'Tap to join.', tag: 'invite' }).catch(() => {});
     socket.emit('session:started', { session: sess });
     return sess;
   }
@@ -447,7 +345,6 @@ io.on('connection', socket => {
     };
     pr.data.notes.push(note);
     pushShared(pr);
-    push.notify(pr.partner, { title: `${me.name} left you a note 💌`, body: 'Open SyncPair to read it.', tag: 'note' }).catch(() => {});
     ack({ ok: true, note });
   });
   limited('note:delete', 20, 60_000, (payload = {}, ack = () => {}) => {
@@ -522,38 +419,6 @@ io.on('connection', socket => {
     const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
     pr.data.playlists = pr.data.playlists.filter(x => x.id !== p.id); pushShared(pr); ack({ ok: true });
   });
-  // ---- Long-distance extras: each person's time zone + status, a shared countdown, and one-tap "thinking of you" pings ----
-  const validTz = tz => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
-  const validDay = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
-  limited('profile:set', 20, 60_000, (p = {}, ack = () => {}) => {
-    if (typeof p.tz === 'string' && p.tz && p.tz.length <= 64 && validTz(p.tz)) me.tz = p.tz;
-    if (p.status && typeof p.status === 'object') {
-      const text = String(p.status.text || '').trim().slice(0, 60), emoji = String(p.status.emoji || '').slice(0, 8);
-      me.status = text || emoji ? { emoji, text, at: Date.now() } : null;
-    }
-    saveData();
-    const partner = partnerOf(me.id);
-    if (partner) io.to('user:' + partner.id).emit('partner:profile', { tz: me.tz || '', status: me.status || null });
-    ack({ ok: true, tz: me.tz || '', status: me.status || null });
-  });
-  limited('us:set', 20, 60_000, (p = {}, ack = () => {}) => {
-    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
-    if ('countdown' in p) {
-      if (!p.countdown) pr.data.countdown = null;
-      else {
-        const date = String(p.countdown.date || ''), label = String(p.countdown.label || '').trim().slice(0, 50);
-        if (!validDay(date)) return ack({ ok: false, error: 'Pick a valid date.' });
-        pr.data.countdown = { date, label: label || 'Seeing each other', by: me.id };
-      }
-    }
-    if ('since' in p) {
-      const since = String(p.since || '');
-      if (since && !validDay(since)) return ack({ ok: false, error: 'Pick a valid start date.' });
-      pr.data.since = since;
-    }
-    pushShared(pr); ack({ ok: true });
-  });
-  limited('ping:send', 20, 60_000, (p = {}, ack = () => {}) => ack(sendPing(me, p.kind)));
   // Shared "Up next" queue. Either partner can add, reorder or remove; during a session the leader takes the head
   // when a song ends (queue:shift removes it atomically, so both phones never consume the same entry twice).
   limited('queue:add', 30, 60_000, (p = {}, ack = () => {}) => {
@@ -595,7 +460,6 @@ io.on('connection', socket => {
       return ack({ ok: true, session: true, item });
     }
     io.to('user:' + pr.partner.id).emit('track:suggest', { from: me.name, item });
-    push.notify(pr.partner, { title: `${me.name} suggested a song 🎵`, body: item.title, tag: 'suggest' }).catch(() => {});
     ack({ ok: true, session: false, item });
   });
 

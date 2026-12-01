@@ -11,22 +11,20 @@ const ICONS = {
 };
 const icon = name => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 const audio = $('#audio-player');
-const me = { id: null, name: '', token: null, code: null, partnerId: null };
-let restoring = false, restoreTries = 0;
-function saveAccount() { try { localStorage.setItem('syncpair-account', JSON.stringify(me)); } catch {} }
+const me = { id: null, name: '', token: null, code: null };
 let socket = null, partner = null, partnerState = null, partnerOnline = false;
 let session = null, pendingInvite = null, lastControl = null;
 let library = [], serverOffset = 0, isApplyingRemote = false;
 let seekDragging = false, lastLocalControlAt = 0;
 let lastCorrection = 0, wantPlaying = false, lastPlayCmd = 0, playRetries = 0;
 let recent = [], lastRecent = { id: null, at: 0 };
-let shared = { favorites: [], playlists: [], notes: [], roomName: '', queue: [], countdown: null, since: '', pings: [] }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
+let shared = { favorites: [], playlists: [], notes: [], roomName: '', queue: [] }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
 let shuffleOn = false, repeatMode = 'off', sleepDeadline = 0, sleepAtTrackEnd = false, sleepInterval = null;
 let latencyMs = 0; try { latencyMs = Math.max(-500, Math.min(1500, Number(localStorage.getItem('syncpair-latency')) || 0)); } catch {}
 let wasDown = false;
 let noteDraft = ''; // text typed in the note box; survives re-renders of the partner card
 
-const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [], countdown: s.countdown || null, since: s.since || '', pings: s.pings || [] });
+const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [] });
 
 // Non-blocking message (replaces notify(), which freezes the page and the audio UI on phones).
 let toastTimer = null;
@@ -221,23 +219,32 @@ async function createAccount(name) {
 function connectMine(token) {
   socket = io({ auth: { token } });
   socket.on('disconnect', () => { wasDown = true; if (session) $('#session-status').textContent = 'Connection lost. Reconnecting…'; notify('Connection lost. Reconnecting…'); });
-  socket.on('connect', () => { restoreTries = 0; widgetConfigure(); resyncPush(); if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('profile:set', { tz: myTz() }, r => { if (r?.ok) { myStatus = r.status; fillStatusInputs(); renderUs(); } }); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
+  socket.on('connect', () => { window._authFailCount = 0; if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
   socket.on('library:changed', () => refreshLibrary().catch(() => {}));
   socket.on('recent:update', r => { recent = r.recent || []; renderRecent(); });
   socket.on('shared:update', st => { shared = sharedFrom(st); renderShared(); renderLibrary(); renderPartnerCard(); });
   socket.on('track:suggest', s => { suggestion = s; renderSuggestBanner(); });
   socket.on('connect_error', err => {
-    // The server no longer knows this token (data reset, or a different server). Retrying can never work, so
-    // return to sign-up instead of leaving the person on a pair screen that silently does nothing.
-    if (/^Authentication failed/i.test(err.message || '')) { restoreAccount(); return; }
+    // The server no longer knows this token (data reset, or a different server).
+    // Don't auto-reset on first failure — could be a transient issue (server restarting, brief network blip).
+    // Show an error and let the user decide, or retry.
+    if (/^Authentication failed/i.test(err.message || '')) {
+      if (window._authFailCount === undefined) window._authFailCount = 0;
+      window._authFailCount++;
+      if (window._authFailCount >= 2) {
+        resetAccount('Your saved account was not found on this server (it may have been reset). Create a new account to continue.');
+      } else {
+        notify('Authentication failed — retrying…');
+        setTimeout(() => connectMine(me.token), 1500);
+      }
+      return;
+    }
     $('#upload-status').textContent = err.message;
   });
   socket.on('clock:sync', ({ serverTime }) => { serverOffset = serverTime - Date.now(); });
-  socket.on('partner:info', p => { partner = p; partnerOnline = !!p.online; if (me.partnerId !== p.id) { me.partnerId = p.id; saveAccount(); } renderHome(); refreshShared(); });
+  socket.on('partner:info', p => { partner = p; partnerOnline = !!p.online; renderHome(); refreshShared(); });
   socket.on('partner:presence', ({ online }) => { partnerOnline = !!online; renderPresence(); renderPartnerCard(); });
   socket.on('partner:state', st => { partnerState = st; renderPartnerNow(); });
-  socket.on('partner:profile', p => { if (partner) { partner.tz = p?.tz || ''; partner.status = p?.status || null; renderUs(); widgetRefresh(); } });
-  socket.on('ping:received', p => { const [e, label] = PINGS[p?.kind] || ['💗', 'is thinking of you']; notify(`${p?.fromName || 'Your partner'} ${e} ${label}`); try { navigator.vibrate?.([80, 60, 80]); } catch {} if (session) floatEmoji(e); });
   socket.on('session:invite', ({ session: incoming, from, item }) => { pendingInvite = incoming; pendingItem = item || null; refreshLibrary().catch(() => {}); renderInviteBanner(from); });
   socket.on('session:started', ({ session: started }) => { session = started; pendingInvite = null; pendingItem = null; enterSession(); renderPartnerNow(); });
   socket.on('session:resume', ({ session: resumed }) => { session = resumed; enterSession(); });
@@ -250,25 +257,8 @@ function connectMine(token) {
   socket.on('react', r => { floatEmoji(r.emoji); safeLog(`${r.from} reacted ${r.emoji} at ${fmt(r.positionMs)}`); });
   socket.on('chat', m => safeLog(m.text, `${m.from}: `));
 }
-// The server no longer knows this token (its data was reset). Re-register the same account instead of logging out;
-// the server re-links the couple once both phones have done this. Only a refused restore sends you back to sign-up.
-async function restoreAccount() {
-  const fail = () => resetAccount('Your saved account was not found on this server (it may have been reset). Create a new account to continue.');
-  if (restoring) return;
-  if (restoreTries >= 2 || !me.id || !me.token) return fail();
-  restoring = true; restoreTries++;
-  try {
-    const r = await fetch('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: me.id, token: me.token, name: me.name, code: me.code, partnerId: me.partnerId }) });
-    const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || 'Restore refused.');
-    Object.assign(me, { id: data.userId, name: data.name, code: data.code, partnerId: data.partnerId || me.partnerId || null }); saveAccount();
-    $('#my-code').textContent = me.code;
-    socket?.close(); connectMine(me.token); refreshLibrary().catch(() => {});
-    if (data.restored) notify('The server was reset, so you were signed back in automatically. Songs, playlists and notes saved on the server are gone.' + (me.partnerId && !data.partnerId ? ' Your partner is linked again as soon as they open the app.' : ''));
-  } catch { fail(); } finally { restoring = false; }
-}
 function resetAccount(message) {
   try { localStorage.removeItem('syncpair-account'); } catch {}
-  try { widgetPlugin()?.clear()?.catch?.(() => {}); } catch {}
   socket?.close(); socket = null;
   Object.assign(me, { id: null, name: '', token: null, code: null });
   partner = null; partnerState = null; partnerOnline = false; session = null; pendingInvite = null; library = []; noteDraft = '';
@@ -281,7 +271,7 @@ function renderPresence() {
 }
 function renderHome() {
   $('#me-name').textContent = me.name;
-  renderPresence(); renderPartnerCard(); renderUs(); renderPlayer(); renderInviteBanner();
+  renderPresence(); renderPartnerCard(); renderPlayer(); renderInviteBanner();
   show('#screen-home');
 }
 function renderPartnerCard() {
@@ -687,7 +677,7 @@ $('#btn-create').onclick = async () => {
   try {
     const account = await createAccount($('#inp-name').value.trim() || 'Listener');
     Object.assign(me, { id: account.userId, name: account.name, token: account.token, code: account.code });
-    saveAccount();
+    localStorage.setItem('syncpair-account', JSON.stringify(me));
     $('#my-code').textContent = me.code; $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden');
     connectMine(me.token); await refreshLibrary();
   } catch (error) { notify(error.message); }
@@ -862,11 +852,9 @@ function syncRoomName() {
   if (title) title.textContent = name;
 }
 function renderShared() {
-  widgetRefresh();
   syncRoomName();
   renderRecent();
   renderQueue();
-  renderUs();
   const fl = $('#fav-list'); fl.replaceChildren();
   if (!shared.favorites.length) { const p = document.createElement('p'); p.className = 'dim small'; p.textContent = 'Tap ♡ on a song to save it for both of you.'; fl.append(p); }
   shared.favorites.forEach(f => fl.append(itemRow(f, [mini('✕', 'Remove from favorites', () => toggleFav(f))])));
@@ -949,16 +937,13 @@ $('#btn-play-queue').onclick = playQueue;
 $('#btn-clear-queue').onclick = () => socket?.emit('queue:clear', {});
 $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear your recently played list?')) socket.emit('recent:clear', {}); };
 (async function init() {
-  try { navigator.storage?.persist?.(); } catch {} // ask the browser not to evict our storage (and the saved login with it)
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem('syncpair-account') || 'null'); } catch { try { localStorage.removeItem('syncpair-account'); } catch {} }
-  if (!saved?.token) { // storage was cleared: the server-set cookie brings the account back
-    try { const r = await fetch('/api/session', { cache: 'no-store' }); if (r.ok) { const d = await r.json(); if (d?.token) saved = { id: d.userId, name: d.name, token: d.token, code: d.code, partnerId: d.partnerId || null }; } } catch {}
-  }
-  if (saved?.token) {
-    Object.assign(me, saved); saveAccount(); $('#my-code').textContent = me.code;
-    $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden'); connectMine(me.token);
-  }
+  try {
+    const saved = JSON.parse(localStorage.getItem('syncpair-account') || 'null');
+    if (saved?.token) {
+      Object.assign(me, saved); $('#my-code').textContent = me.code;
+      $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden'); connectMine(me.token);
+    }
+  } catch { localStorage.removeItem('syncpair-account'); }
   try { await refreshLibrary(); } catch (error) { $('#upload-status').textContent = error.message; }
 })();
 
@@ -1039,10 +1024,9 @@ $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear you
   const home = $('#screen-home'); if (!home) return;
   const top = el => el?.closest('#screen-home > *');
   const nowCard = $('.now-card'), partnerCard = $('#partner-card');
-  const usCard = $('#us-card');
-  if (nowCard && partnerCard) (usCard || partnerCard).after(nowCard); // the player is the hero: right under your partner
+  if (nowCard && partnerCard) partnerCard.after(nowCard); // the player is the hero: right under your partner
   const groups = {
-    home: [partnerCard, $('#us-card'), nowCard, $('#queue-card'), top($('#recent-list'))],
+    home: [partnerCard, nowCard, $('#queue-card'), top($('#recent-list'))],
     library: [$('.library-card'), top($('#sug-title'))],
     lists: [top($('#fav-list')), top($('#playlist-list'))],
     style: [$('.theme-panel'), $('#sync-card')],
@@ -1152,140 +1136,3 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') window.addEve
   $('#latency-reset')?.addEventListener('click', () => { range.value = '0'; range.dispatchEvent(new Event('input')); });
   paint();
 })();
-
-// ---- Long distance: partner's local time, status, countdown to the next visit, one-tap pings ----
-const PINGS = { think: ['💗', 'is thinking of you', 'Thinking of you'], miss: ['🥺', 'misses you', 'Miss you'], morning: ['☀️', 'says good morning', 'Good morning'], night: ['🌙', 'says good night', 'Good night'] };
-let myStatus = null;
-const myTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } };
-function tzOffsetMin(tz, d = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(d);
-  const g = t => Number(parts.find(p => p.type === t).value);
-  return Math.round((Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - Math.floor(d.getTime() / 1000) * 1000) / 60000);
-}
-const fmtHours = min => { const h = Math.abs(min) / 60; return Number.isInteger(h) ? String(h) : h.toFixed(1).replace(/\.0$/, ''); };
-function daysUntil(day) { // whole calendar days from today (local) to a YYYY-MM-DD date; negative if it has passed
-  const now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate()), [y, m, d] = day.split('-').map(Number);
-  return Math.round((new Date(y, m - 1, d) - start) / 86400000);
-}
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-function fillStatusInputs() {
-  const e = $('#status-emoji'), t = $('#status-text'); if (!e || !t) return;
-  if (document.activeElement !== t) t.value = myStatus?.text || '';
-  e.value = myStatus?.emoji || e.options[0]?.value || '';
-}
-function renderUs() {
-  const card = $('#us-card'); if (!card) return;
-  card.classList.toggle('hidden', !partner); if (!partner) return;
-  const timeBox = $('#us-time'), stBox = $('#us-status-partner'), cd = $('#us-countdown');
-  timeBox.textContent = '';
-  if (partner.tz) {
-    try {
-      const now = new Date();
-      const local = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', timeZone: partner.tz }).format(now);
-      const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: partner.tz }).format(now));
-      const diff = tzOffsetMin(partner.tz, now) - tzOffsetMin(myTz() || partner.tz, now), asleep = hour >= 23 || hour < 6;
-      timeBox.textContent = `${asleep ? '🌙' : '☀️'} ${partner.name}: ${local}` + (diff ? ` · ${fmtHours(diff)} h ${diff > 0 ? 'ahead of' : 'behind'} you` : ' · same time as you') + (asleep ? ' · probably asleep' : '');
-    } catch {}
-  } else timeBox.textContent = `${partner.name}'s local time shows up once they open the app.`;
-  const ps = partner.status; stBox.textContent = ps && (ps.text || ps.emoji) ? `${partner.name}: ${ps.emoji || ''} ${ps.text || ''}`.trim() : '';
-  stBox.classList.toggle('hidden', !stBox.textContent);
-  cd.replaceChildren();
-  const c = shared.countdown;
-  if (c?.date) {
-    const n = daysUntil(c.date), line = document.createElement('div'); line.className = 'us-count';
-    line.textContent = n > 0 ? `⏳ ${plural(n, 'day')} until ${c.label}` : n === 0 ? `🎉 Today: ${c.label}!` : `${c.label} was ${plural(-n, 'day')} ago. Set the next date below.`;
-    cd.append(line);
-  } else { const p = document.createElement('div'); p.className = 'dim small'; p.textContent = 'Set the date you will see each other next: a countdown makes the wait lighter.'; cd.append(p); }
-  if (shared.since) { const n = -daysUntil(shared.since); if (n >= 0) { const l = document.createElement('div'); l.className = 'dim small'; l.textContent = `💞 ${plural(n + 1, 'day')} together`; cd.append(l); } }
-  [['#cd-label', c?.label || ''], ['#cd-date', c?.date || ''], ['#since-date', shared.since || '']].forEach(([sel, v]) => { const el = $(sel); if (el && document.activeElement !== el) el.value = v; });
-  const box = $('#us-moments'); box.replaceChildren();
-  [...(shared.pings || [])].slice(-4).reverse().forEach(p => {
-    const d = new Date(p.at), same = d.toDateString() === new Date().toDateString();
-    const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), when = same ? t : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${t}`;
-    const row = document.createElement('div'); row.textContent = `${p.from === me.id ? 'You' : p.fromName} · ${(PINGS[p.kind] || ['💗'])[0]} ${(PINGS[p.kind] || [, , 'Thinking of you'])[2]} · ${when}`; box.append(row);
-  });
-}
-function sendPing(kind) {
-  if (!socket?.connected) return notify('Connecting to SyncPair. Please try again in a moment.');
-  try { navigator.vibrate?.(20); } catch {}
-  socket.emit('ping:send', { kind }, r => notify(r?.ok ? `${PINGS[kind][0]} Sent${r.delivered ? '' : ': they will see it when they are back'}.` : (r?.error || 'Could not send.')));
-}
-(function initUs() {
-  const bar = $('#us-pings'); if (!bar) return;
-  Object.entries(PINGS).forEach(([kind, [emoji, , label]]) => { const b = document.createElement('button'); b.className = 'ping-btn'; b.dataset.kind = kind; b.textContent = `${emoji} ${label}`; b.onclick = () => sendPing(kind); bar.append(b); });
-  $('#btn-save-status').onclick = () => socket?.emit('profile:set', { status: { emoji: $('#status-emoji').value, text: $('#status-text').value } }, r => { if (r?.ok) { myStatus = r.status; notify('Status shared.'); } else notify(r?.error || 'Could not save.'); });
-  $('#btn-save-us').onclick = () => {
-    const date = $('#cd-date').value;
-    socket?.emit('us:set', { countdown: date ? { date, label: $('#cd-label').value } : null, since: $('#since-date').value }, r => notify(r?.ok ? 'Saved for both of you.' : (r?.error || 'Could not save.')));
-  };
-  setInterval(renderUs, 30000);
-})();
-
-// ---- Notifications: Web Push in browsers/PWA, FCM inside the Android app ----
-const nativePush = () => (window.Capacitor?.getPlatform?.() === 'android' ? window.Capacitor?.Plugins?.PushNotifications : null); // iOS has no FCM path here
-const webPushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-const b64uToBytes = s => { const raw = atob((s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, c => c.charCodeAt(0)); };
-const bytesToB64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const authedPost = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + me.token }, body: JSON.stringify(body) });
-async function pushKeys() { const r = await fetch('/api/push/key'); if (!r.ok) throw new Error('Notifications are unavailable on this server.'); return r.json(); }
-async function syncWebPush(create) { // create = true only from the button (it may ask for permission)
-  const { publicKey } = await pushKeys(); if (!publicKey) throw new Error('Notifications are unavailable on this server.');
-  const reg = await navigator.serviceWorker.ready; let sub = await reg.pushManager.getSubscription();
-  if (sub?.options?.applicationServerKey && bytesToB64u(sub.options.applicationServerKey) !== publicKey) { await sub.unsubscribe(); sub = null; } // server keys changed
-  if (!sub) { if (!create) return false; sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) }); }
-  const r = await authedPost('/api/push/subscribe', { subscription: sub.toJSON() }); if (!r.ok) throw new Error('Could not turn on notifications.');
-  return true;
-}
-let nativeBound = false;
-async function syncNativePush(PN, create) {
-  const { fcm } = await pushKeys(); if (!fcm) throw new Error('Notifications are not set up on this server yet.');
-  if (!nativeBound) {
-    nativeBound = true;
-    PN.addListener('registration', t => authedPost('/api/push/fcm', { token: t.value }).catch(() => {}));
-    PN.addListener('registrationError', () => notify('Could not register for notifications.'));
-    PN.addListener('pushNotificationReceived', n => notify([n.title, n.body].filter(Boolean).join(': ')));
-  }
-  let perm = await PN.checkPermissions();
-  if (perm.receive !== 'granted') { if (!create) return false; perm = await PN.requestPermissions(); if (perm.receive !== 'granted') throw new Error('Notifications are blocked. Allow them in the system settings.'); }
-  await PN.register(); return true;
-}
-async function resyncPush() { // after every (re)connect: the token or subscription may have changed, or the server forgot it
-  try {
-    if (localStorage.getItem('syncpair-push') !== '1') return;
-    const PN = nativePush();
-    if (PN) await syncNativePush(PN, false); else if (webPushSupported() && Notification.permission === 'granted') await syncWebPush(false);
-  } catch {}
-}
-function renderPushUi() {
-  const btn = $('#btn-push'), st = $('#push-status'); if (!btn) return;
-  const native = !!nativePush();
-  if (!native && !webPushSupported()) { btn.classList.add('hidden'); st.textContent = 'Notifications need a browser with push support. On iPhone, add SyncPair to the Home Screen first.'; return; }
-  const on = localStorage.getItem('syncpair-push') === '1' && (native || Notification.permission === 'granted');
-  btn.classList.remove('hidden'); btn.textContent = on ? 'Turn off notifications' : '🔔 Turn on notifications';
-  st.textContent = !native && Notification.permission === 'denied' ? 'Notifications are blocked for this site. Allow them in your browser settings.'
-    : on ? 'On. You get pings, invites, notes and countdown reminders while the app is closed.' : 'Get pings, invites, notes and countdown reminders while the app is closed.';
-}
-async function togglePush() {
-  const PN = nativePush();
-  try {
-    if (localStorage.getItem('syncpair-push') === '1') {
-      if (PN) { try { PN.unregister?.(); } catch {} try { await authedPost('/api/push/unsubscribe', { all: true }); } catch {} }
-      else { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (sub) { try { await authedPost('/api/push/unsubscribe', { endpoint: sub.endpoint }); } catch {} await sub.unsubscribe(); } }
-      localStorage.removeItem('syncpair-push'); notify('Notifications off.');
-    } else {
-      if (PN) await syncNativePush(PN, true);
-      else { if (Notification.permission === 'default') await Notification.requestPermission(); if (Notification.permission !== 'granted') throw new Error('Notifications are blocked. Allow them in your browser settings.'); await syncWebPush(true); }
-      localStorage.setItem('syncpair-push', '1'); notify('Notifications on.');
-    }
-  } catch (e) { notify(e.message || 'Could not change notifications.'); }
-  renderPushUi();
-}
-$('#btn-push')?.addEventListener('click', togglePush);
-renderPushUi();
-
-// ---- Android home-screen widget (native plugin; harmless no-op in browsers) ----
-const widgetPlugin = () => window.Capacitor?.Plugins?.SyncPairWidget;
-let lastWidgetPoke = 0;
-function widgetConfigure() { try { if (me.token) widgetPlugin()?.configure({ baseUrl: location.origin, token: me.token })?.catch?.(() => {}); } catch {} }
-function widgetRefresh(force) { const now = Date.now(); if (!force && now - lastWidgetPoke < 20000) return; lastWidgetPoke = now; try { widgetPlugin()?.refresh()?.catch?.(() => {}); } catch {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') widgetRefresh(true); }); // leaving the app = looking at the home screen

@@ -64,62 +64,12 @@ w.eval(fs.readFileSync(root + 'app.js', 'utf8') + '\n;window.__t = { get noteDra
   // connection loss is visible, and recovery says so
   handlers['disconnect'](); assert.ok(/Connection lost/.test(w.document.querySelector('#toast').textContent));
   handlers['connect'](); assert.ok(/Back online/.test(w.document.querySelector('#toast').textContent));
-  // long distance: partner's local time + status, countdown, pings
-  handlers['partner:profile']({ tz: 'Asia/Tokyo', status: { emoji: '😴', text: 'heading to bed' } });
-  assert.ok(/Sam: /.test(w.document.querySelector('#us-time').textContent), 'partner local time shown');
-  assert.ok(/heading to bed/.test(w.document.querySelector('#us-status-partner').textContent), 'partner status shown');
-  const dd = new Date(); dd.setDate(dd.getDate() + 10);
-  const iso = [dd.getFullYear(), String(dd.getMonth() + 1).padStart(2, '0'), String(dd.getDate()).padStart(2, '0')].join('-');
-  handlers['shared:update']({ countdown: { date: iso, label: 'Airport' }, since: '2024-05-01', pings: [{ from: 'p', fromName: 'Sam', kind: 'miss', at: Date.now() }], queue: [] });
-  assert.ok(/10 days until Airport/.test(w.document.querySelector('#us-countdown').textContent), 'countdown shown');
-  assert.ok(/days together/.test(w.document.querySelector('#us-countdown').textContent), 'days together shown');
-  assert.ok(/Sam .*Miss you/.test(w.document.querySelector('#us-moments').textContent), 'moments list shown');
-  emitted = []; w.document.querySelector('.ping-btn[data-kind="think"]').click();
-  assert.strictEqual(JSON.stringify(emitted[0]), JSON.stringify(['ping:send', { kind: 'think' }]));
-  handlers['ping:received']({ kind: 'night', fromName: 'Sam', at: Date.now() });
-  assert.ok(/Sam .*good night/.test(w.document.querySelector('#toast').textContent), 'incoming ping toast');
-  w.document.querySelector('#status-text').value = 'on the bus'; emitted = []; w.document.querySelector('#btn-save-status').click();
-  assert.strictEqual(emitted[0][0], 'profile:set'); assert.strictEqual(emitted[0][1].status.text, 'on the bus');
   // stale token -> back to sign-up with a message
-  // notifications: explained when unsupported, and the subscribe/unsubscribe flow when push APIs exist
-  const sleep30 = () => new Promise(r => setTimeout(r, 30));
-  assert.ok(w.document.querySelector('#btn-push').classList.contains('hidden') && /push support/.test(w.document.querySelector('#push-status').textContent), 'explains when push is unsupported');
-  const posted = []; let existing = null;
-  const subObj = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', toJSON() { return { endpoint: this.endpoint, keys: { p256dh: 'pk', auth: 'ak' } }; }, unsubscribe: async () => true };
-  Object.defineProperty(w.navigator, 'serviceWorker', { configurable: true, value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => existing, subscribe: async () => (existing = subObj) } }) } });
-  w.PushManager = function PushManager() {}; w.Notification = { permission: 'default', requestPermission: async () => (w.Notification.permission = 'granted') };
-  w.fetch = async (url, opts) => { if (url === '/api/push/key') return { ok: true, json: async () => ({ publicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', fcm: false }) }; posted.push([url, opts && JSON.parse(opts.body)]); return { ok: true, json: async () => [] }; };
-  w.eval('renderPushUi()');
-  const pbtn = w.document.querySelector('#btn-push'); assert.ok(!pbtn.classList.contains('hidden'), 'button shown when push is supported');
-  pbtn.click(); await sleep30();
-  assert.ok(posted.some(([u, b]) => u === '/api/push/subscribe' && b.subscription.endpoint.includes('fcm.googleapis.com')), 'subscription is sent to the server');
-  assert.strictEqual(w.localStorage.getItem('syncpair-push'), '1'); assert.ok(/Turn off/.test(pbtn.textContent));
-  pbtn.click(); await sleep30();
-  assert.ok(posted.some(([u]) => u === '/api/push/unsubscribe'), 'turning off tells the server'); assert.strictEqual(w.localStorage.getItem('syncpair-push'), null);
-  // widget bridge: configured on connect, refreshed on demand, cleared on sign-out
-  const wcalls = [];
-  w.Capacitor = { Plugins: { SyncPairWidget: { configure: async o => { wcalls.push(['configure', o]); }, refresh: async () => { wcalls.push(['refresh']); }, clear: async () => { wcalls.push(['clear']); } } } };
-  handlers['connect'](); w.eval('widgetRefresh(true)'); await sleep30();
-  assert.ok(wcalls.some(c => c[0] === 'configure' && c[1].token === 'tok' && c[1].baseUrl === 'http://localhost:3000'), 'widget receives the server and token');
-  assert.ok(wcalls.some(c => c[0] === 'refresh'), 'widget refresh requested');
-  assert.strictEqual(JSON.parse(w.localStorage.getItem('syncpair-account')).partnerId, 'p', 'partner id saved for restores');
-  // server forgot the account: restore it silently instead of logging out
-  const restoreCalls = []; let restoreReply = { ok: true, body: { userId: 'u1', name: 'Me', code: 'ZZZ999', partnerId: 'p', restored: true } };
-  w.fetch = async (url, opts) => url === '/api/restore' ? (restoreCalls.push(JSON.parse(opts.body)), { ok: restoreReply.ok, json: async () => restoreReply.body }) : { ok: true, json: async () => [] };
-  const tick = () => new Promise(r => setTimeout(r, 30));
-  handlers['connect_error'](new Error('Authentication failed. Please create an account again.')); await tick();
-  assert.strictEqual(restoreCalls.length, 1); assert.strictEqual(restoreCalls[0].token, 'tok'); assert.strictEqual(restoreCalls[0].partnerId, 'p');
-  assert.ok(w.localStorage.getItem('syncpair-account'), 'still signed in after a restore');
-  assert.ok(/signed back in/.test(w.document.querySelector('#toast').textContent), 'person is told what happened');
-  assert.ok(w.document.querySelector('#create-box').classList.contains('hidden'), 'sign-up not shown');
-  // a refused restore (account id taken) is the only way back to sign-up
-  restoreReply = { ok: false, body: { error: 'nope' } };
-  handlers['connect_error'](new Error('Authentication failed. Please create an account again.')); await tick();
+  handlers['connect_error'](new Error('Authentication failed. Please create an account again.'));
   assert.strictEqual(w.localStorage.getItem('syncpair-account'), null);
   assert.ok(!w.document.querySelector('#screen-pair').classList.contains('hidden'), 'pair screen visible');
   assert.ok(!w.document.querySelector('#create-box').classList.contains('hidden'), 'sign-up shown');
   assert.ok(/not found/i.test(w.document.querySelector('#pair-status').textContent), 'explanation shown');
-  assert.ok(wcalls.some(c => c[0] === 'clear'), 'widget cleared on sign-out');
   // toast
   w.eval("notify('hello')"); assert.strictEqual(w.document.querySelector('#toast').textContent, 'hello');
   assert.ok(!w.document.querySelector('#toast').classList.contains('hidden'));
