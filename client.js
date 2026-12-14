@@ -68,10 +68,12 @@ w.eval(fs.readFileSync(root + 'app.js', 'utf8') + '\n;window.__t = { get noteDra
   handlers['connect_error'](new Error('Authentication failed. Please create an account again.'));
   assert.ok(w.localStorage.getItem('syncpair-account'), 'first failure keeps the account and retries (could be a blip)');
   handlers['connect_error'](new Error('Authentication failed. Please create an account again.'));
-  assert.strictEqual(w.localStorage.getItem('syncpair-account'), null, 'second failure resets the account');
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(w.localStorage.getItem('syncpair-account'), 'a failed login never erases the saved account');
+  assert.ok(/recovery code/i.test(w.document.querySelector('#pair-status').textContent), 'explains how to get back in');
+  assert.ok(!w.document.querySelector('#btn-retry-login').classList.contains('hidden'), 'offers to retry the saved login');
   assert.ok(!w.document.querySelector('#screen-pair').classList.contains('hidden'), 'pair screen visible');
   assert.ok(!w.document.querySelector('#create-box').classList.contains('hidden'), 'sign-up shown');
-  assert.ok(/not found/i.test(w.document.querySelector('#pair-status').textContent), 'explanation shown');
   // toast
   w.eval("notify('hello')"); assert.strictEqual(w.document.querySelector('#toast').textContent, 'hello');
   assert.ok(!w.document.querySelector('#toast').classList.contains('hidden'));

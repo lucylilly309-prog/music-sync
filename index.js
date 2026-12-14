@@ -52,7 +52,27 @@ const tokenHash = token => crypto.createHash('sha256').update(String(token)).dig
 // Store only token hashes on disk; migrate legacy plaintext tokens transparently.
 const users = new Map((persisted.users || []).map(u => { const migrated = { ...u, tokenHash: u.tokenHash || (u.token ? tokenHash(u.token) : null), online: false }; delete migrated.token; return [u.id, migrated]; }));
 // Hash -> user id index, so authenticating a request is O(1) instead of scanning every account.
-const tokenIndex = new Map([...users.values()].filter(u => u.tokenHash).map(u => [u.tokenHash, u.id]));
+const tokenIndex = new Map([...users.values()].flatMap(u => [u.tokenHash, ...(u.extraTokenHashes || [])].filter(Boolean).map(h => [h, u.id])));
+// A permanent recovery code signs the same account back in on any device (new phone, cleared browser, server restart).
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I: easy to read out loud
+const normRecovery = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const recoveryHash = c => crypto.createHash('sha256').update('recovery:' + normRecovery(c)).digest('hex');
+const recoveryIndex = new Map([...users.values()].filter(u => u.recoveryHash).map(u => [u.recoveryHash, u.id]));
+function newRecoveryCode() { const b = crypto.randomBytes(16); let out = ''; for (let i = 0; i < 16; i++) out += RECOVERY_ALPHABET[b[i] % 32]; return out.match(/.{4}/g).join('-'); }
+function setRecovery(user) { if (user.recoveryHash) recoveryIndex.delete(user.recoveryHash); const code = newRecoveryCode(); user.recoveryHash = recoveryHash(code); recoveryIndex.set(user.recoveryHash, user.id); return code; }
+// Each device gets its own token, so signing in on a new phone never signs out the old one (5 devices max).
+function addDeviceToken(user) {
+  const token = crypto.randomBytes(32).toString('hex'), hash = tokenHash(token), list = user.extraTokenHashes || (user.extraTokenHashes = []);
+  list.push(hash); tokenIndex.set(hash, user.id);
+  while (list.length > 4) tokenIndex.delete(list.shift());
+  return token;
+}
+// Long-lived HttpOnly cookie: browsers purge localStorage (Safari after ~7 idle days) far more eagerly than first-party server cookies.
+const SESSION_COOKIE = 'sp_session', SESSION_MAX_AGE = 400 * 86_400;
+const readCookie = (req, name) => { const hit = String(req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(name + '=')); if (!hit) return ''; try { return decodeURIComponent(hit.slice(name.length + 1)); } catch { return ''; } };
+const cookieFlags = req => '; Path=/; HttpOnly; SameSite=Lax' + (req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
+const setSession = (req, res, token) => res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Max-Age=${SESSION_MAX_AGE}` + cookieFlags(req));
+const clearSession = (req, res) => res.append('Set-Cookie', `${SESSION_COOKIE}=; Max-Age=0` + cookieFlags(req));
 function userForToken(token) { if (!token) return undefined; const id = tokenIndex.get(tokenHash(token)); return id ? users.get(id) : undefined; }
 const tracks = new Map((persisted.tracks || []).map(t => [t.id, t]));
 const pairs = new Map(Object.entries(persisted.pairs || {})); // shared favorites + playlists per couple
@@ -271,8 +291,32 @@ app.post('/api/users', rateLimit(10, 60 * 60 * 1000), (req, res) => {
   const name = String(req.body?.name || 'Listener').trim().slice(0, 30) || 'Listener';
   const token = crypto.randomBytes(32).toString('hex');
   const user = { id: 'u_' + crypto.randomUUID(), name, tokenHash: tokenHash(token), code: rand(), partnerId: null, online: false };
+  const recoveryCode = setRecovery(user);
   users.set(user.id, user); tokenIndex.set(user.tokenHash, user.id); saveData();
-  res.status(201).json({ userId: user.id, token, code: user.code, name: user.name });
+  setSession(req, res, token);
+  res.status(201).json({ userId: user.id, token, code: user.code, name: user.name, recoveryCode });
+});
+const accountJson = (user, token) => ({ userId: user.id, token, code: user.code, name: user.name, hasRecovery: !!user.recoveryHash });
+// Sign back in with the recovery code (new phone, wiped browser, ...). Gets its own device token.
+app.post('/api/recover', rateLimit(10, 15 * 60 * 1000), (req, res) => {
+  const id = recoveryIndex.get(recoveryHash(req.body?.code)), user = id && users.get(id);
+  if (!user || normRecovery(req.body?.code).length !== 16) return res.status(401).json({ error: 'That recovery code was not recognized.' });
+  const token = addDeviceToken(user); saveData(); setSession(req, res, token);
+  res.json(accountJson(user, token));
+});
+// Restore the login from the cookie when the page's own storage was cleared; refreshes the cookie each time (sliding 400 days).
+app.get('/api/session', rateLimit(60, 60 * 1000), (req, res) => {
+  const token = readCookie(req, SESSION_COOKIE), user = userForToken(token);
+  if (!user) return res.status(401).json({ error: 'No saved session.' });
+  setSession(req, res, token); res.json(accountJson(user, token));
+});
+// Existing logins (made before the cookie existed) call this once to get one.
+app.post('/api/session', requireAuth, (req, res) => { setSession(req, res, /^Bearer (.+)$/.exec(req.headers.authorization)[1]); res.json({ ok: true }); });
+app.post('/api/logout', (req, res) => { clearSession(req, res); res.json({ ok: true }); });
+// Create the recovery code for an older account that has none; with { regenerate: true } replace the current one.
+app.post('/api/recovery', rateLimit(10, 60 * 60 * 1000), requireAuth, (req, res) => {
+  if (req.user.recoveryHash && !req.body?.regenerate) return res.json({ exists: true });
+  const recoveryCode = setRecovery(req.user); saveData(); res.json({ exists: true, recoveryCode });
 });
 
 // Body-parser and other errors used to come back as an HTML stack page; the client expects JSON.

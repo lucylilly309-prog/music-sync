@@ -219,7 +219,7 @@ async function createAccount(name) {
 function connectMine(token) {
   socket = io({ auth: { token } });
   socket.on('disconnect', () => { wasDown = true; if (session) $('#session-status').textContent = 'Connection lost. Reconnecting…'; notify('Connection lost. Reconnecting…'); });
-  socket.on('connect', () => { window._authFailCount = 0; if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
+  socket.on('connect', () => { window._authFailCount = 0; afterLogin(); if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
   socket.on('library:changed', () => refreshLibrary().catch(() => {}));
   socket.on('recent:update', r => { recent = r.recent || []; renderRecent(); });
   socket.on('shared:update', st => { shared = sharedFrom(st); renderAllShared(); });
@@ -232,7 +232,7 @@ function connectMine(token) {
       if (window._authFailCount === undefined) window._authFailCount = 0;
       window._authFailCount++;
       if (window._authFailCount >= 2) {
-        resetAccount('Your saved account was not found on this server (it may have been reset). Create a new account to continue.');
+        rescueLogin();
       } else {
         notify('Authentication failed — retrying…');
         setTimeout(() => connectMine(me.token), 1500);
@@ -257,8 +257,72 @@ function connectMine(token) {
   socket.on('react', r => { floatEmoji(r.emoji); safeLog(`${r.from} reacted ${r.emoji} at ${fmt(r.positionMs)}`); });
   socket.on('chat', m => safeLog(m.text, `${m.from}: `));
 }
-function resetAccount(message) {
+// ---- Staying signed in: the login is only ever removed by "Sign out" (never by a failed connection) ----
+let loginSynced = false;
+const fmtRecovery = c => (String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').match(/.{1,4}/g) || []).join('-');
+function persistAccount() { try { localStorage.setItem('syncpair-account', JSON.stringify(me)); } catch {} try { navigator.storage?.persist?.(); } catch {} }
+function adoptAccount(a) {
+  Object.assign(me, { id: a.userId || a.id, name: a.name, token: a.token, code: a.code });
+  if (a.recoveryCode) me.recoveryCode = a.recoveryCode;
+  persistAccount(); $('#my-code').textContent = me.code || '';
+  $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden'); $('#pair-status').classList.add('hidden'); $('#btn-retry-login').classList.add('hidden');
+  renderAccount();
+}
+function renderAccount() {
+  const text = me.recoveryCode ? fmtRecovery(me.recoveryCode) : '—';
+  ['#recovery-code', '#my-recovery'].forEach(sel => { const el = $(sel); if (el) el.textContent = text; });
+  $('#btn-copy-recovery')?.classList.toggle('hidden', !me.recoveryCode);
+}
+// Once per page load after connecting: refresh the long-lived cookie, and make sure this account has a recovery code.
+function afterLogin() {
+  if (loginSynced) return; loginSynced = true;
+  const auth = { Authorization: 'Bearer ' + me.token };
+  fetch('/api/session', { method: 'POST', headers: auth, credentials: 'same-origin' }).catch(() => {});
+  if (!me.recoveryCode) fetch('/api/recovery', { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: '{}' })
+    .then(r => r.json()).then(d => { if (d?.recoveryCode) { me.recoveryCode = d.recoveryCode; persistAccount(); } renderAccount(); }).catch(() => {});
+  try { navigator.storage?.persist?.(); } catch {}
+}
+// The server rejected our token twice. Before giving up, check whether the cookie holds a newer one (e.g. you recovered in another tab).
+async function rescueLogin() {
+  try {
+    const r = await fetch('/api/session', { credentials: 'same-origin' }); const d = r.ok ? await r.json() : null;
+    if (d?.token && d.token !== me.token) { adoptAccount(d); window._authFailCount = 0; connectMine(me.token); return; }
+  } catch {}
+  softSignOut('We could not sign you in. If the server was restarted or reset, sign in with your recovery code. Your saved login is kept, so you can also just try again.');
+}
+function softSignOut(message) {
+  socket?.close(); socket = null; loginSynced = false;
+  $('#create-box').classList.remove('hidden'); $('#pair-box').classList.add('hidden'); $('#signin-box').open = true;
+  const status = $('#pair-status'); status.textContent = message; status.classList.remove('hidden');
+  $('#btn-retry-login').classList.toggle('hidden', !me.token); show('#screen-pair');
+}
+$('#btn-retry-login').onclick = () => { window._authFailCount = 0; $('#pair-status').classList.add('hidden'); $('#btn-retry-login').classList.add('hidden'); connectMine(me.token); };
+$('#btn-recover').onclick = async () => {
+  const code = $('#inp-recovery').value.trim(); if (!code) return notify('Enter your recovery code.');
+  try {
+    const r = await fetch('/api/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ code }) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Could not sign in.');
+    adoptAccount({ ...d, recoveryCode: fmtRecovery(code) }); loginSynced = false; window._authFailCount = 0;
+    connectMine(me.token); await refreshLibrary(); notify('Welcome back ♡');
+  } catch (error) { notify(error.message); }
+};
+$('#btn-copy-recovery').onclick = async () => { try { await navigator.clipboard.writeText(fmtRecovery(me.recoveryCode)); notify('Recovery code copied.'); } catch { notify('Select the code and copy it.'); } };
+$('#btn-new-recovery').onclick = async () => {
+  if (!confirm('Make a new recovery code? The old one will stop working.')) return;
+  try {
+    const r = await fetch('/api/recovery', { method: 'POST', headers: { Authorization: 'Bearer ' + me.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ regenerate: true }) });
+    const d = await r.json(); if (!r.ok || !d.recoveryCode) throw new Error(d.error || 'Could not create a code.');
+    me.recoveryCode = d.recoveryCode; persistAccount(); renderAccount(); notify('New recovery code ready. Save it somewhere safe.');
+  } catch (error) { notify(error.message); }
+};
+$('#btn-signout').onclick = async () => {
+  if (!confirm('Sign out of this device? You will need your recovery code to get back into this account.')) return;
+  try { await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
+  resetAccount('You are signed out. Sign in again with your recovery code.');
+};
+function resetAccount(message) { // explicit sign-out only
   try { localStorage.removeItem('syncpair-account'); } catch {}
+  delete me.recoveryCode; loginSynced = false;
   socket?.close(); socket = null;
   Object.assign(me, { id: null, name: '', token: null, code: null });
   partner = null; partnerState = null; partnerOnline = false; session = null; pendingInvite = null; library = []; noteDraft = '';
@@ -677,9 +741,7 @@ setInterval(() => { if (socket?.connected) { publishState(); socket.emit('clock:
 $('#btn-create').onclick = async () => {
   try {
     const account = await createAccount($('#inp-name').value.trim() || 'Listener');
-    Object.assign(me, { id: account.userId, name: account.name, token: account.token, code: account.code });
-    localStorage.setItem('syncpair-account', JSON.stringify(me));
-    $('#my-code').textContent = me.code; $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden');
+    adoptAccount(account); loginSynced = false; window._authFailCount = 0;
     connectMine(me.token); await refreshLibrary();
   } catch (error) { notify(error.message); }
 };
@@ -1036,13 +1098,12 @@ $('#btn-play-queue').onclick = playQueue;
 $('#btn-clear-queue').onclick = () => socket?.emit('queue:clear', {});
 $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear your recently played list?')) socket.emit('recent:clear', {}); };
 (async function init() {
-  try {
-    const saved = JSON.parse(localStorage.getItem('syncpair-account') || 'null');
-    if (saved?.token) {
-      Object.assign(me, saved); $('#my-code').textContent = me.code;
-      $('#create-box').classList.add('hidden'); $('#pair-box').classList.remove('hidden'); connectMine(me.token);
-    }
-  } catch { localStorage.removeItem('syncpair-account'); }
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('syncpair-account') || 'null'); } catch {}
+  if (!saved?.token) { // page storage was cleared or purged by the browser: the server-set cookie still knows who you are
+    try { const r = await fetch('/api/session', { credentials: 'same-origin' }); const d = r.ok ? await r.json() : null; if (d?.token) saved = d; } catch {}
+  }
+  if (saved?.token) { adoptAccount(saved); connectMine(me.token); }
   try { await refreshLibrary(); } catch (error) { $('#upload-status').textContent = error.message; }
 })();
 
@@ -1128,7 +1189,7 @@ $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear you
     home: [partnerCard, $('#meet-card'), nowCard, $('#queue-card'), top($('#recent-list'))],
     library: [$('.library-card'), top($('#sug-title'))],
     lists: [top($('#fav-list')), top($('#playlist-list'))],
-    style: [$('.theme-panel'), $('#sync-card')],
+    style: [$('.theme-panel'), $('#sync-card'), $('#account-card')],
   };
   Object.entries(groups).forEach(([tab, els]) => els.forEach(el => { if (el) el.dataset.tab = tab; }));
   const tabs = [['home', 'home', 'Home'], ['library', 'music', 'Library'], ['lists', 'heart', 'Playlists'], ['style', 'spark', 'Style']];
