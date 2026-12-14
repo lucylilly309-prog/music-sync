@@ -24,6 +24,7 @@ const newUser = async name => (await fetch(BASE + '/api/users', { method: 'POST'
     const sa = await connect(A.token), sb = await connect(B.token);
     assert.ok((await call(sb, 'pair:accept', { code: A.code })).ok, 'pairing');
 
+
     // static + error handling
     const manifest = await fetch(BASE + '/manifest.webmanifest');
     assert.strictEqual(manifest.status, 200); assert.match(manifest.headers.get('content-type'), /manifest\+json/);

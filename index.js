@@ -205,13 +205,13 @@ for (const [route, [file, type]] of Object.entries(STATIC_FILES)) {
 const server = http.createServer(app);
 const io = new Server(server);
 const rand = (n = 6) => crypto.randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n).toUpperCase();
-const publicUser = u => ({ id: u.id, name: u.name, online: !!u.online });
+const publicUser = u => ({ id: u.id, name: u.name, online: !!u.online, timeZone: u.timeZone || null });
 const partnerOf = uid => { const u = users.get(uid); return u?.partnerId ? users.get(u.partnerId) : null; };
 // A library track belongs to the account that uploaded it and is shared with that account's partner only.
 const canSee = (uid, t) => !!t && !!t.uploadedBy && (t.uploadedBy === uid || partnerOf(uid)?.id === t.uploadedBy);
 const visibleTrack = (uid, id) => { const t = id ? tracks.get(String(id)) : null; return canSee(uid, t) ? t : null; };
 const pubTrack = (t, uid) => { if (!t) return t; const { hash, uploadedBy, ...pub } = t; if (uid) pub.mine = uploadedBy === uid; return pub; };
-const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [], nextMeet: pr.data.nextMeet || null, anniversary: pr.data.anniversary || null, stats: pr.data.stats || {}, bucketList: pr.data.bucketList || [] });
+const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], dailyAnswers: pr.data.dailyAnswers || {}, memories: pr.data.memories || [], letters: pr.data.letters || [], moods: pr.data.moods || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [], nextMeet: pr.data.nextMeet || null, anniversary: pr.data.anniversary || null, stats: pr.data.stats || {}, bucketList: pr.data.bucketList || [] });
 const notifyPartner = (uid, event) => { const p = partnerOf(uid); if (p) io.to('user:' + p.id).emit(event); };
 const notifyLibrary = uid => { io.to('user:' + uid).emit('library:changed'); notifyPartner(uid, 'library:changed'); };
 // Push the couple's shared lists (and each person's history) after a change made outside a socket handler.
@@ -269,6 +269,10 @@ function pairOf(uid) {
   const data = pairs.get(key);
   if (!Array.isArray(data.notes)) data.notes = []; // migrate existing pair data
   if (!Array.isArray(data.queue)) data.queue = [];
+  for (const k of ['memories','letters','moods']) if (!Array.isArray(data[k])) data[k] = [];
+  if (!data.dailyAnswers || typeof data.dailyAnswers !== 'object') data.dailyAnswers = {};
+  // Remove legacy mini-game state from older couple records.
+  if (Object.prototype.hasOwnProperty.call(data, 'game')) delete data.game;
   return { key, data, partner };
 }
 // Normalises a song reference: either a library track (trackId) or metadata-only (shared from any player).
@@ -343,6 +347,11 @@ io.on('connection', socket => {
   socket.join('user:' + me.id);
   socket.emit('clock:sync', { serverTime: Date.now() });
   socket.on('clock:sync', () => socket.emit('clock:sync', { serverTime: Date.now() }));
+  socket.on('timezone:update', payload => {
+    const zone = typeof payload?.timeZone === 'string' ? payload.timeZone.slice(0, 80) : '';
+    try { if (!zone || !Intl.DateTimeFormat(undefined, { timeZone: zone })) return; } catch { return; }
+    if (me.timeZone !== zone) { me.timeZone = zone; saveData(); const p = partnerOf(me.id); if (p) io.to('user:' + p.id).emit('partner:info', publicUser(me)); }
+  });
   const p = partnerOf(me.id);
   if (p) {
     socket.emit('partner:info', publicUser(p));
@@ -369,6 +378,7 @@ io.on('connection', socket => {
   const pushShared = pr => { saveData(); io.to('user:' + me.id).to('user:' + pr.partner.id).emit('shared:update', sharedPayload(pr)); };
   const NEED_PAIR = { ok: false, error: 'Pair with someone first.' };
 
+
   // Little notes live on the couple's partner-profile wall, outside listening sessions.
   socket.on('notes:get', (_payload, ack = () => {}) => {
     const pr = pairOf(me.id);
@@ -385,8 +395,7 @@ io.on('connection', socket => {
       fromId: me.id,
       fromName: me.name,
       text,
-      createdAt: Date.now(),
-      game: payload.game || null // optional game flag for couple games
+      createdAt: Date.now()
     };
     pr.data.notes.push(note);
     pushShared(pr);
@@ -401,6 +410,44 @@ io.on('connection', socket => {
     pushShared(pr);
     ack({ ok: true });
   });
+  // Couple connection features: daily answers, memories, letters and mood history.
+  const pushCouple = pr => { saveData(); io.to('user:' + me.id).to('user:' + pr.partner.id).emit('shared:update', sharedPayload(pr)); };
+  limited('daily:answer', 10, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const day = String(payload.day || '').slice(0, 10), answer = String(payload.answer || '').trim().slice(0, 500);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !answer) return ack({ ok:false, error:'Write an answer first.' });
+    const entry = pr.data.dailyAnswers[day] || (pr.data.dailyAnswers[day] = {}); entry[me.id] = { name: me.name, answer, at: Date.now() };
+    pushCouple(pr); ack({ok:true});
+  });
+  limited('memory:add', 8, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const caption = String(payload.caption || '').trim().slice(0, 240), photo = String(payload.photo || '');
+    if (!caption && !photo) return ack({ok:false,error:'Add a caption or photo.'});
+    if (photo && (!/^data:image\/(png|jpeg|webp);base64,/.test(photo) || photo.length > 700000)) return ack({ok:false,error:'Use a JPG, PNG or WebP image smaller than 500 KB.'});
+    if (pr.data.memories.length >= 300) return ack({ok:false,error:'Your memory timeline is full.'});
+    pr.data.memories.unshift({id:crypto.randomUUID(),fromId:me.id,fromName:me.name,caption,photo,createdAt:Date.now()}); pushCouple(pr); ack({ok:true});
+  });
+  limited('letter:add', 8, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const text = String(payload.text || '').trim().slice(0, 3000), title = String(payload.title || '').trim().slice(0, 100);
+    if (!text) return ack({ok:false,error:'Write your letter first.'});
+    if (pr.data.letters.length >= 200) return ack({ok:false,error:'Your letterbox is full.'});
+    pr.data.letters.unshift({id:crypto.randomUUID(),fromId:me.id,fromName:me.name,title,text,createdAt:Date.now()}); pushCouple(pr); ack({ok:true});
+  });
+  limited('mood:set', 12, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const allowed = ['😊','🥰','😌','😴','😢','😤','🤗','💖'];
+    if (!allowed.includes(payload.emoji)) return ack({ok:false,error:'Choose a mood.'});
+    const today = new Date().toISOString().slice(0,10); pr.data.moods = pr.data.moods.filter(x => !(x.fromId === me.id && x.day === today));
+    pr.data.moods.unshift({id:crypto.randomUUID(),fromId:me.id,fromName:me.name,emoji:payload.emoji,note:String(payload.note||'').trim().slice(0,160),day:today,createdAt:Date.now()});
+    pr.data.moods = pr.data.moods.slice(0,120); pushCouple(pr); ack({ok:true});
+  });
+  socket.on('affection:send', (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const allowed = ['💋','🤗','💓','😘','🫶','💕']; if (!allowed.includes(payload.emoji)) return ack({ok:false,error:'Choose an affection.'});
+    io.to('user:' + pr.partner.id).emit('affection:received',{emoji:payload.emoji,from:me.name,at:Date.now()}); ack({ok:true});
+  });
+
   // Shared "next time together": one timestamp both phones count down to.
   limited('meet:set', 15, 60_000, (payload = {}, ack = () => {}) => {
     const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);

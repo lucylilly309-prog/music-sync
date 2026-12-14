@@ -18,13 +18,13 @@ let library = [], serverOffset = 0, isApplyingRemote = false;
 let seekDragging = false, lastLocalControlAt = 0;
 let lastCorrection = 0, wantPlaying = false, lastPlayCmd = 0, playRetries = 0;
 let recent = [], lastRecent = { id: null, at: 0 };
-let shared = { favorites: [], playlists: [], notes: [], roomName: '', queue: [], nextMeet: null, anniversary: null, stats: {}, bucketList: [] }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
+let shared = { favorites: [], playlists: [], notes: [], dailyAnswers: {}, memories: [], letters: [], moods: [], roomName: '', queue: [], nextMeet: null, anniversary: null }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
 let shuffleOn = false, repeatMode = 'off', sleepDeadline = 0, sleepAtTrackEnd = false, sleepInterval = null;
 let latencyMs = 0; try { latencyMs = Math.max(-500, Math.min(1500, Number(localStorage.getItem('syncpair-latency')) || 0)); } catch {}
 let wasDown = false;
 let noteDraft = ''; // text typed in the note box; survives re-renders of the partner card
 
-const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [], nextMeet: s.nextMeet || null, anniversary: s.anniversary || null, stats: s.stats || {}, bucketList: s.bucketList || [] });
+const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], dailyAnswers: s.dailyAnswers || {}, memories: s.memories || [], letters: s.letters || [], moods: s.moods || [], roomName: s.roomName || '', queue: s.queue || [], nextMeet: s.nextMeet || null, anniversary: s.anniversary || null });
 
 // Non-blocking message (replaces notify(), which freezes the page and the audio UI on phones).
 let toastTimer = null;
@@ -219,7 +219,7 @@ async function createAccount(name) {
 function connectMine(token) {
   socket = io({ auth: { token } });
   socket.on('disconnect', () => { wasDown = true; if (session) $('#session-status').textContent = 'Connection lost. Reconnecting…'; notify('Connection lost. Reconnecting…'); });
-  socket.on('connect', () => { window._authFailCount = 0; afterLogin(); if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
+  socket.on('connect', () => { socket.emit('timezone:update', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }); window._authFailCount = 0; afterLogin(); if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); document.dispatchEvent(new Event('syncpair:connected')); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
   socket.on('library:changed', () => refreshLibrary().catch(() => {}));
   socket.on('recent:update', r => { recent = r.recent || []; renderRecent(); });
   socket.on('shared:update', st => { shared = sharedFrom(st); renderAllShared(); });
@@ -242,7 +242,7 @@ function connectMine(token) {
     $('#upload-status').textContent = err.message;
   });
   socket.on('clock:sync', ({ serverTime }) => { serverOffset = serverTime - Date.now(); });
-  socket.on('partner:info', p => { partner = p; partnerOnline = !!p.online; renderHome(); refreshShared(); });
+  socket.on('partner:info', p => { partner = p; partnerOnline = !!p.online; renderHome(); renderTimeDifference(); refreshShared(); document.dispatchEvent(new Event('syncpair:connected')); });
   socket.on('partner:presence', ({ online }) => { partnerOnline = !!online; renderPresence(); renderPartnerCard(); });
   socket.on('partner:state', st => { partnerState = st; renderPartnerNow(); });
   socket.on('session:invite', ({ session: incoming, from, item }) => { pendingInvite = incoming; pendingItem = item || null; refreshLibrary().catch(() => {}); renderInviteBanner(from); });
@@ -256,6 +256,7 @@ function connectMine(token) {
   });
   socket.on('react', r => { floatEmoji(r.emoji); safeLog(`${r.from} reacted ${r.emoji} at ${fmt(r.positionMs)}`); });
   socket.on('chat', m => safeLog(m.text, `${m.from}: `));
+  socket.on('affection:received', a => { const el=document.createElement('div'); el.className='affection-pop'; el.textContent=`${a.emoji} ${a.from} sent you love ${a.emoji}`; document.body.append(el); setTimeout(()=>el.remove(),4200); });
 }
 // ---- Staying signed in: the login is only ever removed by "Sign out" (never by a failed connection) ----
 let loginSynced = false;
@@ -363,6 +364,9 @@ function renderPartnerCard() {
   details.append(eyebrow, heading, status); top.append(avatar, details);
   card.append(top);
 
+  const timeCard = document.createElement('div'); timeCard.className = 'profile-time-difference'; timeCard.id = 'partner-time-difference';
+  card.append(timeCard); renderTimeDifference();
+
   const nowSlot = document.createElement('div'); nowSlot.className = 'profile-now-slot'; card.append(nowSlot);
   renderPartnerNow();
 
@@ -442,6 +446,35 @@ function alongItemFor(st) {
   if (t.link && /^https?:\/\//i.test(t.link)) return { title: t.title, artist: t.artist || '', link: t.link };
   return null;
 }
+function renderTimeDifference() {
+  const slot = $('#partner-time-difference');
+  if (!slot || !partner) return;
+  const myZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const theirZone = partner.timeZone;
+  const now = new Date();
+  const format = zone => new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: 'numeric', minute: '2-digit', hour12: true }).format(now);
+  const zoneLabel = zone => String(zone).replaceAll('_', ' ');
+  const offsetMinutes = zone => { const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now); const v = Object.fromEntries(parts.map(part => [part.type, part.value])); return Math.round((Date.UTC(+v.year, +v.month - 1, +v.day, +v.hour, +v.minute, +v.second) - now.getTime()) / 60000); };
+  slot.replaceChildren();
+  const heading = document.createElement('span'); heading.className = 'profile-eyebrow'; heading.textContent = '♡ YOUR TWO TIME ZONES'; slot.append(heading);
+  const times = document.createElement('div'); times.className = 'profile-time-row';
+  const makeTime = (label, value, zoneName) => { const el = document.createElement('div'); const name = document.createElement('span'); name.textContent = label; const clock = document.createElement('b'); clock.textContent = value; const zone = document.createElement('small'); zone.textContent = zoneName; el.append(name, clock, zone); return el; };
+  const mine = makeTime('You', format(myZone), zoneLabel(myZone));
+  const theirs = makeTime(partner.name || 'Your partner', theirZone ? format(theirZone) : '—:—', theirZone ? zoneLabel(theirZone) : 'Waiting for their time zone');
+  times.append(mine, theirs); slot.append(times);
+  const difference = document.createElement('p'); difference.className = 'dim small profile-time-offset';
+  if (theirZone) {
+    const minutes = offsetMinutes(theirZone) - offsetMinutes(myZone);
+    if (minutes === 0) difference.textContent = 'You are in the same time zone ♡';
+    else {
+      const abs = Math.abs(minutes), hours = Math.floor(abs / 60), mins = abs % 60;
+      const amount = [hours ? `${hours}h` : '', mins ? `${mins}m` : ''].filter(Boolean).join(' ');
+      difference.textContent = `${partner.name || 'Your partner'} is ${amount} ${minutes > 0 ? 'ahead' : 'behind'} of you`;
+    }
+  } else difference.textContent = 'Their local time will appear when they open SyncPair.';
+  slot.append(difference);
+}
+
 function partnerPositionMs() {
   if (!partnerState) return 0;
   const elapsed = partnerState.isPlaying ? Math.max(0, Date.now() + serverOffset - (partnerState.serverTime || Date.now())) : 0;
@@ -770,7 +803,7 @@ const keyOf = i => i.trackId || ('ext:' + ((i.title || '').trim() + '|' + (i.art
 const isFav = i => shared.favorites.some(f => f.key === keyOf(i));
 function mini(text, title, onclick) { const b = document.createElement('button'); b.className = 'mini'; if (ICONS[text]) b.innerHTML = icon(text); else b.textContent = text; b.title = title; b.setAttribute('aria-label', title); b.onclick = onclick; return b; }
 function refreshShared() { if (!socket?.connected) return; socket.emit('shared:get', {}, r => { if (r?.ok) { shared = sharedFrom(r); renderAllShared(); } }); }
-function renderAllShared() { [renderShared, renderLibrary, renderPartnerCard, renderMeet].forEach(fn => { try { fn(); } catch (error) { console.error(fn.name + ' failed:', error); } }); }
+function renderAllShared() { renderCoupleFeatures(); [renderShared, renderLibrary, renderPartnerCard, renderMeet].forEach(fn => { try { fn(); } catch (error) { console.error(fn.name + ' failed:', error); } }); }
 function toggleFav(item) { socket.emit('fav:toggle', { item }, r => { if (!r?.ok) notify(r?.error || 'Could not update favorites.'); }); }
 function inviteToListen(item, positionMs = 0) {
   socket.emit('track:invite', { item }, r => {
@@ -932,43 +965,6 @@ function renderAnniversary() {
   if (days) days.textContent = annObj ? `Days together: ${annObj}` : 'Days together: —';
   if (nextAnn) nextAnn.textContent = info ? `Next anniversary: ${info.nextAnniversary} (in ${info.daysToNext} days)` : 'Next anniversary: —';
 }
-function renderBucket() {
-  const box = $('#bucket-list'); if (!box) return; box.replaceChildren();
-  const list = shared.bucketList || [];
-  if (!list.length) { const p = document.createElement('p'); p.className = 'dim small'; p.textContent = 'Add things you want to do together.'; box.append(p); return; }
-  list.forEach(item => {
-    const row = document.createElement('div'); row.className = 'library-row';
-    const info = document.createElement('div'); info.className = 'track-info';
-    const t = document.createElement('b'); t.textContent = item.text;
-    info.append(t);
-    const actions = document.createElement('div'); actions.className = 'row-actions';
-    const doneBtn = document.createElement('button'); doneBtn.className = 'mini ' + (item.done ? 'active' : ''); doneBtn.innerHTML = icon(item.done ? 'heart' : 'heart'); doneBtn.lastChild.textContent = item.done ? 'Done' : 'Mark done'; doneBtn.onclick = () => socket.emit('bucket:done', { id: item.id, done: !item.done });
-    const removeBtn = document.createElement('button'); removeBtn.className = 'mini'; removeBtn.innerHTML = icon('trash'); removeBtn.title = 'Remove'; removeBtn.onclick = () => socket.emit('bucket:remove', { id: item.id });
-    actions.append(doneBtn, removeBtn);
-    row.append(info, actions); box.append(row);
-  });
-}
-function renderStats() {
-  const box = $('#stats-display'); if (!box) return; box.replaceChildren();
-  const s = shared.stats || {};
-  const rows = [
-    ['Listens', `${s.listens || 0}`],
-    ['Songs shared', `${s.songsShared || 0}`],
-    ['Longest listen', `${fmt(s.longestMs || 0)}`],
-    ['Last session', s.lastSessionAt ? new Date(s.lastSessionAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'],
-    ['Notes exchanged', `${(shared.notes || []).length}`],
-    ['Favorites together', `${(shared.favorites || []).length}`],
-    ['Playlists together', `${(shared.playlists || []).length}`],
-    ['Bucket list done', `${(shared.bucketList || []).filter(x => x.done).length} / ${(shared.bucketList || []).length}`],
-  ];
-  rows.forEach(([label, val]) => {
-    const row = document.createElement('div'); row.className = 'library-row';
-    const info = document.createElement('div'); info.className = 'track-info';
-    const t = document.createElement('b'); t.textContent = label; info.append(t);
-    const v = document.createElement('p'); v.className = 'dim small'; v.textContent = val; info.append(v);
-    row.append(info); box.append(row);
-  });
-}
 let totCurrent = null;
 function renderTot() {
   const banner = $('#tot-banner'); if (!banner) return;
@@ -1002,8 +998,6 @@ function renderTot() {
 function renderShared() {
   syncRoomName();
   renderAnniversary();
-  renderBucket();
-  renderStats();
   renderTot();
   renderRecent();
   renderQueue();
@@ -1075,12 +1069,6 @@ function renderSuggestBanner() {
   b.append(msg, row);
 }
 $('#btn-new-playlist').onclick = newPlaylist;
-$('#btn-new-bucket')?.addEventListener('click', () => {
-  const text = prompt('Bucket list item');
-  if (!text?.trim()) return;
-  socket.emit('bucket:add', { text: text.trim() }, r => { if (!r?.ok) notify(r?.error || 'Could not add.'); });
-});
-$('#btn-stats-refresh')?.addEventListener('click', () => socket.emit('stats:get', {}, r => { if (r?.ok) { shared.stats = r.stats; renderStats(); } }));
 $('#anniversary-date')?.addEventListener('change', e => {
   socket.emit('anniversary:set', { date: e.target.value }, r => { if (!r?.ok) notify(r?.error || 'Could not save.'); });
 });
@@ -1189,10 +1177,11 @@ $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear you
     home: [partnerCard, $('#meet-card'), nowCard, $('#queue-card'), top($('#recent-list'))],
     library: [$('.library-card'), top($('#sug-title'))],
     lists: [top($('#fav-list')), top($('#playlist-list'))],
+    together: [$('#daily-card'), $('#memories-card'), $('#letters-card'), $('#mood-card'), $('#affection-card')],
     style: [$('.theme-panel'), $('#sync-card'), $('#account-card')],
   };
   Object.entries(groups).forEach(([tab, els]) => els.forEach(el => { if (el) el.dataset.tab = tab; }));
-  const tabs = [['home', 'home', 'Home'], ['library', 'music', 'Library'], ['lists', 'heart', 'Playlists'], ['style', 'spark', 'Style']];
+  const tabs = [['home', 'home', 'Home'], ['library', 'music', 'Library'], ['lists', 'heart', 'Playlists'], ['together', 'heart', 'Together'], ['style', 'spark', 'Style']];
   const nav = document.createElement('nav'); nav.id = 'tabbar'; nav.className = 'hidden'; nav.setAttribute('aria-label', 'Sections');
   tabs.forEach(([id, iconName, label]) => {
     const b = document.createElement('button'); b.dataset.go = id; b.innerHTML = '<span class="ti"></span><span class="tl"></span>';
@@ -1229,7 +1218,7 @@ $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear you
     const d = player.duration(); mp.querySelector('.mp-prog i').style.width = (d > 0 ? Math.min(100, player.pos() / d * 100) : 0) + '%';
   }, 500);
   let saved = 'home'; try { saved = localStorage.getItem('syncpair-tab') || 'home'; } catch {}
-  setTab(saved);
+  setTab(groups[saved] ? saved : 'home');
 })();
 
 
@@ -1380,3 +1369,63 @@ setInterval(tickMeet, 1000); renderMeet();
   });
   paint(); setInterval(paint, 1000);
 })();
+
+// ---- Couple corner: daily question, memories, letters, moods and affection ----
+const DAILY_QUESTIONS = ['What little thing made you smile today?','What song reminds you of us right now?','What would our perfect quiet evening look like?','What is one memory with me you replay often?','What is something you are looking forward to doing together?','What is one thing you appreciate about us?','If we could teleport anywhere for an hour, where would we go?'];
+const todayKey = () => new Date().toISOString().slice(0,10);
+const escText = v => String(v || '');
+function renderCoupleFeatures() {
+  const day=todayKey(), q=DAILY_QUESTIONS[Math.floor(new Date(day+'T00:00:00Z').getTime()/86400000)%DAILY_QUESTIONS.length];
+  const qEl=$('#daily-question'); if(qEl) qEl.textContent=q;
+  const answers=shared.dailyAnswers?.[day]||{}; const answerList=$('#daily-answers'); if(answerList){ answerList.replaceChildren(); Object.values(answers).forEach(a=>{const d=document.createElement('p');d.className='feed-item';d.textContent=`${a.name}: ${a.answer}`;answerList.append(d);}); }
+  const memories=$('#memory-list'); if(memories){memories.replaceChildren();(shared.memories||[]).forEach(m=>{const d=document.createElement('article');d.className='feed-item';if(m.photo){const im=document.createElement('img');im.src=m.photo;im.alt='Shared memory';im.loading='lazy';d.append(im);}const t=document.createElement('p');t.textContent=m.caption||'A moment together ♡';const meta=document.createElement('small');meta.textContent=`${m.fromName} · ${new Date(m.createdAt).toLocaleDateString()}`;d.append(t,meta);memories.append(d);});}
+  const letters=$('#letter-list'); if(letters){letters.replaceChildren();(shared.letters||[]).forEach(l=>{const d=document.createElement('details');d.className='feed-item';const summary=document.createElement('summary');summary.textContent=`💌 ${l.title||'A letter'} · ${l.fromName}`;const body=document.createElement('p');body.textContent=l.text;const meta=document.createElement('small');meta.textContent=new Date(l.createdAt).toLocaleString();d.append(summary,body,meta);letters.append(d);});}
+  const moods=$('#mood-history'); if(moods){moods.replaceChildren();(shared.moods||[]).slice(0,14).forEach(m=>{const d=document.createElement('p');d.className='feed-item';d.textContent=`${m.emoji} ${m.fromName}${m.note?' — '+m.note:''} · ${m.day}`;moods.append(d);});}
+}
+const moodEmojis=['😊','🥰','😌','😴','😢','😤','🤗','💖'];
+const affectionEmojis=['💋','🤗','💓','😘','🫶','💕'];
+function emitCoupleEvent(eventName, payload, onSuccess) {
+  if (!socket || !socket.connected) { notify('Connecting… please try again in a moment.'); return; }
+  socket.emit(eventName, payload, result => {
+    if (!result?.ok) { notify(result?.error || 'Could not complete that action.'); return; }
+    onSuccess?.(result);
+  });
+}
+function buildEmojiButtons(id, emojis, event, label){
+  const root=$(id); if(!root)return; root.replaceChildren();
+  emojis.forEach(emoji=>{
+    const b=document.createElement('button'); b.type='button'; b.className='emoji-choice';
+    b.textContent=emoji; b.title=label; b.setAttribute('aria-label', `${label}: ${emoji}`);
+    b.addEventListener('click',()=>event(emoji)); root.append(b);
+  });
+}
+buildEmojiButtons('#mood-choices',moodEmojis,emoji=>emitCoupleEvent('mood:set',{emoji,note:$('#mood-note').value},()=>{$('#mood-note').value='';notify('Mood shared ♡');}),'Share mood');
+buildEmojiButtons('#affection-choices',affectionEmojis,emoji=>emitCoupleEvent('affection:send',{emoji},()=>notify('A little love is on its way ♡')),'Send affection');
+$('#daily-submit')?.addEventListener('click',()=>{
+  const answer=$('#daily-answer').value.trim();
+  if(!answer)return notify('Write your answer first.');
+  emitCoupleEvent('daily:answer',{day:todayKey(),answer},()=>{$('#daily-answer').value='';notify('Your answer is shared ♡');});
+});
+$('#memory-add')?.addEventListener('click',async()=>{
+  const button=$('#memory-add'); if(button.dataset.busy==='1')return;
+  const file=$('#memory-photo').files[0],caption=$('#memory-caption').value.trim(); let photo='';
+  if(file){
+    if(file.size>500*1024)return notify('Choose an image smaller than 500 KB.');
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type))return notify('Use JPG, PNG or WebP.');
+    try { photo=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('Could not read this image.'));r.readAsDataURL(file);}); }
+    catch(error){return notify(error.message);}
+  }
+  if(!caption&&!photo)return notify('Add a caption or choose a photo.');
+  button.dataset.busy='1'; button.disabled=true;
+  emitCoupleEvent('memory:add',{caption,photo},()=>{$('#memory-caption').value='';$('#memory-photo').value='';notify('Added to your memories ♡');});
+  button.dataset.busy='0'; button.disabled=false;
+});
+$('#letter-send')?.addEventListener('click',()=>{
+  const title=$('#letter-title').value.trim(), text=$('#letter-text').value.trim();
+  if(!text)return notify('Write your letter first.');
+  emitCoupleEvent('letter:add',{title,text},()=>{$('#letter-title').value='';$('#letter-text').value='';notify('Letter delivered ♡');});
+});
+renderCoupleFeatures();
+
+// Keep both displayed local clocks fresh without rebuilding the partner profile.
+setInterval(renderTimeDifference, 30000);

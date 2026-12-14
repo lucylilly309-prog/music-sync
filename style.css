@@ -229,3 +229,29 @@ details[open]>summary::after{transform:rotate(90deg)}
 @keyframes cbZ{0%,100%{opacity:.2;transform:translateY(2px)}50%{opacity:1;transform:translateY(-4px)}}
 @keyframes cbHeart{from{opacity:1;transform:translate(-50%,-50%)}to{opacity:0;transform:translate(calc(-50% + var(--dx)),-70px) scale(1.4)}}
 #screen-home>header{padding-right:58px}
+
+/* Two local clocks and the live time-zone difference on the partner profile. */
+.profile-time-difference{padding:13px 14px;margin:0 0 16px;border-radius:16px;background:color-mix(in srgb,var(--accent) 8%,transparent);border:1px solid var(--line)}
+.profile-time-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:9px}
+.profile-time-row>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.profile-time-row span{font-size:.76rem;color:var(--muted)}
+.profile-time-row b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.profile-time-row small{font-size:.68rem;color:var(--muted);overflow-wrap:anywhere}
+.profile-time-offset{margin:9px 0 0}
+
+/* Couple corner additions */
+.couple-card{border:1px solid color-mix(in srgb,var(--accent,#e6a5c4) 28%,transparent)}
+.couple-card textarea,.couple-card input:not([type=file]){width:100%;margin:7px 0}
+.couple-feed{display:grid;gap:9px;margin-top:12px}
+.feed-item{padding:11px 13px;border-radius:14px;background:color-mix(in srgb,var(--accent,#e6a5c4) 9%,transparent);overflow-wrap:anywhere}
+.feed-item p{white-space:pre-wrap;margin:7px 0}
+.feed-item small{opacity:.7;font-size:.78rem}
+.feed-item img{display:block;width:100%;max-height:300px;object-fit:cover;border-radius:11px;margin-bottom:8px}
+.feed-item summary{cursor:pointer;font-weight:600}
+.mood-choices{display:flex;flex-wrap:wrap;gap:9px;margin:12px 0}
+.emoji-choice{font-size:1.45rem;min-width:43px;min-height:43px;border-radius:14px;background:color-mix(in srgb,var(--accent,#e6a5c4) 13%,transparent);border:1px solid color-mix(in srgb,var(--accent,#e6a5c4) 35%,transparent)}
+.emoji-choice:active{transform:scale(.92)}
+.affection-pop{position:fixed;z-index:9999;left:50%;top:18%;transform:translateX(-50%);padding:16px 22px;border-radius:22px;background:var(--card,#2b2032);border:1px solid var(--accent,#e6a5c4);box-shadow:0 12px 40px #0006;font-size:1.1rem;animation:affection-in .25s ease-out}
+@keyframes affection-in{from{opacity:0;transform:translate(-50%,-12px) scale(.9)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+
+
