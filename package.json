@@ -1,14 +1,23 @@
+
 {
-  "name": "syncpair-shell",
+  "name": "syncpair-server",
+  "version": "0.2.0",
   "private": true,
-  "version": "1.0.0",
-  "devDependencies": {
-    "@capacitor/android": "^6.2.0",
-    "@capacitor/cli": "^6.2.0",
-    "@capacitor/core": "^6.2.0",
-    "@capacitor/ios": "^6.2.0"
-  },
+  "description": "Self-hosted real-time synchronized music player for paired listeners",
+  "main": "index.js",
   "scripts": {
-    "start": "npm --prefix .. install --omit=dev && node ../index.js"
+    "start": "node index.js",
+    "test": "node test/smoke.js && node test/client.js && node test/features.js && node test/session.js && node test/login.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4",
+    "jsdom": "^25.0.1"
   }
 }
