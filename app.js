@@ -24,7 +24,7 @@ let latencyMs = 0; try { latencyMs = Math.max(-500, Math.min(1500, Number(localS
 let wasDown = false;
 let noteDraft = ''; // text typed in the note box; survives re-renders of the partner card
 
-const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [] });
+const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [], anniversary: s.anniversary || null, stats: s.stats || { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null }, bucketList: s.bucketList || [], thisOrThat: s.thisOrThat || {} });
 
 // Non-blocking message (replaces notify(), which freezes the page and the audio UI on phones).
 let toastTimer = null;
@@ -851,8 +851,90 @@ function syncRoomName() {
   if (room && document.activeElement !== room) room.value = name;
   if (title) title.textContent = name;
 }
+function renderAnniversary() {
+  const date = $('#anniversary-date');
+  const days = $('#days-together-display');
+  const nextAnn = $('#next-anniversary-display');
+  if (!date) return;
+  const ann = shared.anniversary || '';
+  if (date && document.activeElement !== date) date.value = ann;
+  const annObj = shared.anniversary ? coupleStats({ data: shared }).daysTogether : null;
+  if (days) days.textContent = annObj ? `Days together: ${annObj}` : 'Days together: —';
+  if (nextAnn) nextAnn.textContent = coupleStats({ data: shared }).nextAnniversary ? `Next anniversary: ${coupleStats({ data: shared }).nextAnniversary}` : 'Next anniversary: —';
+}
+function renderBucket() {
+  const box = $('#bucket-list'); if (!box) return; box.replaceChildren();
+  const list = shared.bucketList || [];
+  if (!list.length) { const p = document.createElement('p'); p.className = 'dim small'; p.textContent = 'Add things you want to do together.'; box.append(p); return; }
+  list.forEach(item => {
+    const row = document.createElement('div'); row.className = 'library-row';
+    const info = document.createElement('div'); info.className = 'track-info';
+    const t = document.createElement('b'); t.textContent = item.text;
+    info.append(t);
+    const actions = document.createElement('div'); actions.className = 'row-actions';
+    const doneBtn = document.createElement('button'); doneBtn.className = 'mini ' + (item.done ? 'active' : ''); doneBtn.innerHTML = icon(item.done ? 'heart' : 'heart'); doneBtn.lastChild.textContent = item.done ? 'Done' : 'Mark done'; doneBtn.onclick = () => socket.emit('bucket:done', { id: item.id, done: !item.done });
+    const removeBtn = document.createElement('button'); removeBtn.className = 'mini'; removeBtn.innerHTML = icon('trash'); removeBtn.title = 'Remove'; removeBtn.onclick = () => socket.emit('bucket:remove', { id: item.id });
+    actions.append(doneBtn, removeBtn);
+    row.append(info, actions); box.append(row);
+  });
+}
+function renderStats() {
+  const box = $('#stats-display'); if (!box) return; box.replaceChildren();
+  const s = shared.stats || {};
+  const rows = [
+    ['Listens', `${s.listens || 0}`],
+    ['Songs shared', `${s.songsShared || 0}`],
+    ['Longest listen', `${fmt(s.longestMs || 0)}`],
+    ['Last session', s.lastSessionAt ? new Date(s.lastSessionAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'],
+    ['Notes exchanged', `${(shared.notes || []).length}`],
+    ['Favorites together', `${(shared.favorites || []).length}`],
+    ['Playlists together', `${(shared.playlists || []).length}`],
+    ['Bucket list done', `${(shared.bucketList || []).filter(x => x.done).length} / ${(shared.bucketList || []).length}`],
+  ];
+  rows.forEach(([label, val]) => {
+    const row = document.createElement('div'); row.className = 'library-row';
+    const info = document.createElement('div'); info.className = 'track-info';
+    const t = document.createElement('b'); t.textContent = label; info.append(t);
+    const v = document.createElement('p'); v.className = 'dim small'; v.textContent = val; info.append(v);
+    row.append(info); box.append(row);
+  });
+}
+let totCurrent = null;
+function renderTot() {
+  const banner = $('#tot-banner'); if (!banner) return;
+  const q = $('#tot-question'); const aA = $('#tot-answer-a'); const aB = $('#tot-answer-b');
+  const row = $('#tot-answer-row'); const btnA = $('#tot-answer-a-btn'); const btnB = $('#tot-answer-b-btn');
+  const existing = shared.thisOrThat || {};
+  const allQs = THIS_OR_THAT.map(x => x.q);
+  const unanswered = allQs.filter(k => !existing[k]);
+  if (!unanswered.length) {
+    banner.classList.add('hidden');
+    const both = allQs.every(k => existing[k]);
+    const matches = allQs.filter(k => existing[k] && existing[k].choice).length;
+    if (both) {
+      banner.classList.remove('hidden');
+      q.textContent = `You matched on ${matches}/${allQs.length} questions!`;
+      aA.textContent = ''; aB.textContent = ''; row.classList.add('hidden');
+    } else {
+      return;
+    }
+  } else {
+    banner.classList.remove('hidden');
+    const k = unanswered[0]; const qq = THIS_OR_THAT.find(x => x.q === k);
+    totCurrent = { q: k, a: qq.a, b: qq.b };
+    q.textContent = `${totCurrent.q}  (${totCurrent.a} vs ${totCurrent.b})`;
+    aA.textContent = totCurrent.a; aB.textContent = totCurrent.b;
+    row.classList.remove('hidden');
+    btnA.onclick = () => { socket.emit('tot:answer', { question: totCurrent.q, choice: totCurrent.a }); };
+    btnB.onclick = () => { socket.emit('tot:answer', { question: totCurrent.q, choice: totCurrent.b }); };
+  }
+}
 function renderShared() {
   syncRoomName();
+  renderAnniversary();
+  renderBucket();
+  renderStats();
+  renderTot();
   renderRecent();
   renderQueue();
   const fl = $('#fav-list'); fl.replaceChildren();
@@ -923,6 +1005,15 @@ function renderSuggestBanner() {
   b.append(msg, row);
 }
 $('#btn-new-playlist').onclick = newPlaylist;
+$('#btn-new-bucket')?.addEventListener('click', () => {
+  const text = prompt('Bucket list item');
+  if (!text?.trim()) return;
+  socket.emit('bucket:add', { text: text.trim() }, r => { if (!r?.ok) notify(r?.error || 'Could not add.'); });
+});
+$('#btn-stats-refresh')?.addEventListener('click', () => socket.emit('stats:get', {}, r => { if (r?.ok) { shared.stats = r.stats; renderStats(); } }));
+$('#anniversary-date')?.addEventListener('change', e => {
+  socket.emit('anniversary:set', { date: e.target.value }, r => { if (!r?.ok) notify(r?.error || 'Could not save.'); });
+});
 $('#playlist-picker-close').onclick = closePlaylistPicker;
 $('#playlist-picker').addEventListener('click', e => { if (e.target.id === 'playlist-picker') closePlaylistPicker(); });
 $('#playlist-picker-create').onclick = newPlaylist;

@@ -186,6 +186,10 @@ details[open]>summary::after{transform:rotate(90deg)}
 :root[data-bg=glow] body{background:radial-gradient(ellipse at 50% 0,color-mix(in srgb,var(--accent) 34%,transparent),transparent 60%),radial-gradient(ellipse at 50% 100%,color-mix(in srgb,var(--accent2) 30%,transparent),transparent 55%),var(--bg);background-attachment:fixed}
 :root[data-density=compact] .card{padding:12px}:root[data-density=compact] #screen-home{gap:8px}
 :root[data-motion=off] *,:root[data-motion=off] *::before{animation:none!important;transition:none!important}
+:root[data-anniversary=on] .anniversary-display { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
+:root[data-stats=on] .stats-display { background: color-mix(in srgb, var(--accent2) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
+:root[data-bucket=on] .bucket-display { background: color-mix(in srgb, var(--accent2) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
+:root[data-tot=on] .tot-display { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
 @media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media(max-width:420px){.library-tools{grid-template-columns:1fr}.volume-control{width:100%;justify-content:center}}
 

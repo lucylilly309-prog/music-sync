@@ -191,7 +191,7 @@ const partnerOf = uid => { const u = users.get(uid); return u?.partnerId ? users
 const canSee = (uid, t) => !!t && !!t.uploadedBy && (t.uploadedBy === uid || partnerOf(uid)?.id === t.uploadedBy);
 const visibleTrack = (uid, id) => { const t = id ? tracks.get(String(id)) : null; return canSee(uid, t) ? t : null; };
 const pubTrack = (t, uid) => { if (!t) return t; const { hash, uploadedBy, ...pub } = t; if (uid) pub.mine = uploadedBy === uid; return pub; };
-const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [] });
+const sharedPayload = pr => ({ favorites: pr.data.favorites, playlists: pr.data.playlists, notes: pr.data.notes || [], roomName: pr.data.roomName || '', queue: pr.data.queue || [], anniversary: pr.data.anniversary || null, stats: pr.data.stats || { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null }, bucketList: pr.data.bucketList || [], thisOrThat: pr.data.thisOrThat || {} });
 const notifyPartner = (uid, event) => { const p = partnerOf(uid); if (p) io.to('user:' + p.id).emit(event); };
 const notifyLibrary = uid => { io.to('user:' + uid).emit('library:changed'); notifyPartner(uid, 'library:changed'); };
 // Push the couple's shared lists (and each person's history) after a change made outside a socket handler.
@@ -245,7 +245,7 @@ const pairKey = (a, b) => [a, b].sort().join(':');
 function pairOf(uid) {
   const partner = partnerOf(uid); if (!partner) return null;
   const key = pairKey(uid, partner.id);
-  if (!pairs.has(key)) pairs.set(key, { favorites: [], playlists: [], notes: [], queue: [] });
+  if (!pairs.has(key)) pairs.set(key, { favorites: [], playlists: [], notes: [], queue: [], anniversary: null, stats: { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null }, bucketList: [], thisOrThat: {} });
   const data = pairs.get(key);
   if (!Array.isArray(data.notes)) data.notes = []; // migrate existing pair data
   if (!Array.isArray(data.queue)) data.queue = [];
@@ -266,6 +266,24 @@ function cleanItem(i, uid) {
   return { key, trackId, provider: pl?.provider || null, ref: pl?.ref || null, linkId: pl ? linkId(pl) : null, app: pl?.app || '', title, artist, link, addedBy: uid };
 }
 function activeSessionOf(uid) { return [...sessions.values()].find(s => s.active && (s.a === uid || s.b === uid)) || null; }
+// ---- Couple features ----
+const THIS_OR_THAT = [
+  { q: 'Morning cuddles or late-night talks?', a: 'Morning cuddles', b: 'Late-night talks' },
+  { q: 'Beach vacation or mountain cabin?', a: 'Beach vacation', b: 'Mountain cabin' },
+  { q: 'Cooking together or takeout?', a: 'Cooking together', b: 'Takeout' },
+  { q: 'Movie at home or cinema?', a: 'Movie at home', b: 'Cinema' },
+  { q: 'Adventure road trip or lazy weekend?', a: 'Road trip', b: 'Lazy weekend' },
+  { q: 'Text all day or phone calls?', a: 'Text all day', b: 'Phone calls' },
+  { q: 'Dancing in the kitchen or singing in the car?', a: 'Kitchen dancing', b: 'Car karaoke' },
+  { q: 'Sunrise hike or sunset picnic?', a: 'Sunrise hike', b: 'Sunset picnic' },
+  { q: 'Stay in or go out?', a: 'Stay in', b: 'Go out' },
+  { q: 'Sweet or savory?', a: 'Sweet', b: 'Savory' },
+  { q: 'Books or movies?', a: 'Books', b: 'Movies' },
+  { q: 'Coffee or tea?', a: 'Coffee', b: 'Tea' },
+  { q: 'Summer or winter?', a: 'Summer', b: 'Winter' },
+  { q: 'Cats or dogs?', a: 'Cats', b: 'Dogs' },
+  { q: 'Planning everything or winging it?', a: 'Plan it all', b: 'Wing it' },
+];
 
 app.post('/api/users', rateLimit(10, 60 * 60 * 1000), (req, res) => {
   const name = String(req.body?.name || 'Listener').trim().slice(0, 30) || 'Listener';
@@ -283,6 +301,28 @@ app.use((err, _req, res, next) => {
   const message = err.type === 'entity.too.large' ? 'That upload is too large.' : status < 500 ? 'Invalid request.' : 'Something went wrong on the server.';
   res.status(status).json({ error: message });
 });
+
+// ---- Couple game helpers ----
+function ensureCoupleData(data) {
+  if (!data.anniversary) data.anniversary = null;
+  if (!data.stats) data.stats = { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null, history: [] };
+  if (!Array.isArray(data.bucketList)) data.bucketList = [];
+  if (!data.thisOrThat || typeof data.thisOrThat !== 'object') data.thisOrThat = {};
+}
+function coupleStats(pr) {
+  const s = pr.data.stats || { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null, history: [] };
+  const ann = pr.data.anniversary;
+  let daysTogether = null, nextAnniversary = null;
+  if (ann) {
+    const start = new Date(ann + 'T00:00:00');
+    daysTogether = Math.floor((Date.now() - start.getTime()) / 86400000);
+    const now = new Date();
+    let next = new Date(now.getFullYear(), start.getMonth(), start.getDate());
+    if (next < now) next = new Date(now.getFullYear() + 1, start.getMonth(), start.getDate());
+    nextAnniversary = next.toISOString().slice(0, 10);
+  }
+  return { ...s, daysTogether, nextAnniversary, notesCount: (pr.data.notes || []).length, favoritesCount: (pr.data.favorites || []).length, playlistsCount: (pr.data.playlists || []).length, bucketDone: (pr.data.bucketList || []).filter(x => x.done).length, bucketTotal: (pr.data.bucketList || []).length, history: s.history || [] };
+}
 
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
@@ -341,7 +381,8 @@ io.on('connection', socket => {
       fromId: me.id,
       fromName: me.name,
       text,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      game: payload.game || null // optional game flag for couple games
     };
     pr.data.notes.push(note);
     pushShared(pr);
@@ -449,6 +490,75 @@ io.on('connection', socket => {
     const item = pr.data.queue.shift() || null;
     if (item) pushShared(pr);
     ack({ ok: true, item });
+  });
+  // Couple anniversary
+  limited('anniversary:set', 5, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const d = String(payload.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return ack({ ok: false, error: 'Use YYYY-MM-DD.' });
+    const ts = new Date(d + 'T00:00:00'); if (Number.isNaN(ts.getTime())) return ack({ ok: false, error: 'Invalid date.' });
+    pr.data.anniversary = d;
+    pushShared(pr); ack({ ok: true, anniversary: d });
+  });
+  // Couple stats
+  socket.on('stats:get', (_p, ack = () => {}) => {
+    const pr = pairOf(me.id); ack(pr ? { ok: true, stats: coupleStats(pr) } : NEED_PAIR);
+  });
+  limited('stats:bump', 30, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const s = pr.data.stats || {};
+    s.listens = (s.listens || 0) + 1;
+    if (payload.durationMs) {
+      s.songsShared = (s.songsShared || 0) + 1;
+      s.longestMs = Math.max(s.longestMs || 0, Number(payload.durationMs));
+    }
+    s.lastSessionAt = Date.now();
+    pushShared(pr); ack({ ok: true, stats: coupleStats(pr) });
+  });
+  // Bucket list
+  limited('bucket:add', 10, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const text = String(payload.text || '').trim().slice(0, 200);
+    if (!text) return ack({ ok: false, error: 'Write something for your bucket list.' });
+    if ((pr.data.bucketList || []).length >= 100) return ack({ ok: false, error: 'Bucket list is full.' });
+    pr.data.bucketList.push({ id: crypto.randomUUID(), text, done: false, addedBy: me.id, addedAt: Date.now() });
+    pushShared(pr); ack({ ok: true });
+  });
+  limited('bucket:done', 20, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const item = (pr.data.bucketList || []).find(x => x.id === payload.id);
+    if (!item) return ack({ ok: false, error: 'Bucket item not found.' });
+    item.done = !!payload.done;
+    pushShared(pr); ack({ ok: true });
+  });
+  limited('bucket:remove', 20, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    pr.data.bucketList = (pr.data.bucketList || []).filter(x => x.id !== payload.id);
+    pushShared(pr); ack({ ok: true });
+  });
+  // This or That matching game
+  limited('tot:question', 5, 60_000, (_p, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const q = THIS_OR_THAT[Math.floor(Math.random() * THIS_OR_THAT.length)];
+    const existing = pr.data.thisOrThat;
+    const key = q.q;
+    if (existing[key]) return ack({ ok: false, error: 'You already answered this question.' });
+    ack({ ok: true, question: q.q, a: q.a, b: q.b });
+  });
+  limited('tot:answer', 20, 60_000, (payload = {}, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const q = THIS_OR_THAT.find(x => x.q === payload.question); if (!q) return ack({ ok: false, error: 'Unknown question.' });
+    const choice = payload.choice; if (choice !== q.a && choice !== q.b) return ack({ ok: false, error: 'Pick one of the two options.' });
+    const existing = pr.data.thisOrThat; existing[payload.question] = { by: me.id, choice, at: Date.now() };
+    const match = (existing[payload.question] || {}).choice === choice && [...THIS_OR_THAT.map(x => x.q)].every(k => (existing[k] || {}).choice);
+    pushShared(pr); ack({ ok: true, match: !!match });
+  });
+  socket.on('tot:match', (_p, ack = () => {}) => {
+    const pr = pairOf(me.id); if (!pr) return ack(NEED_PAIR);
+    const allQs = THIS_OR_THAT.map(x => x.q); const existing = pr.data.thisOrThat || {};
+    const bothAnswered = allQs.every(k => existing[k] && existing[k].by && existing[k].choice);
+    const matches = allQs.filter(k => existing[k] && existing[k].choice === (pr.data.thisOrThat[k] || {}).choice).length;
+    ack({ ok: true, bothAnswered, matches: bothAnswered ? allQs.length : matches, total: allQs.length });
   });
   // Invite the partner to listen to a song. Library tracks open a synced session; songs shared from any
   // other player (metadata only) arrive as a suggestion the partner can favorite or look up.

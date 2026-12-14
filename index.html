@@ -52,6 +52,9 @@
       </details>
       <label for="room-name">Room name</label><input id="room-name" placeholder="e.g. our little universe" maxlength="40"/>
       <p class="dim small">Your partner sees this name too.</p>
+      <label id="anniversary-label" for="anniversary-date">📅 Your anniversary / started date</label><input id="anniversary-date" type="date"/>
+      <p class="dim small" id="days-together-display">Days together: —</p>
+      <p class="dim small" id="next-anniversary-display">Next anniversary: —</p>
     </section>
     <section id="sync-card" class="card"><h3>🎧 Sync tuning</h3><p class="dim small">Bluetooth headphones add 100–300 ms of delay. If you hear your partner's music slightly behind yours, move this up so this phone plays ahead. Saved on this device only.</p><label for="latency-control">Headphone delay <b id="latency-value">0 ms</b></label><input id="latency-control" type="range" min="-500" max="1500" step="25" value="0" aria-label="Headphone delay compensation in milliseconds"/><button id="latency-reset" class="mini">Reset</button></section>
     <div id="partner-card" class="card"><p class="dim">Waiting for your partner…</p></div>
@@ -77,6 +80,31 @@
     <section class="card"><div class="row between"><h3>🕘 Recently played</h3><button id="btn-clear-recent" class="mini" aria-label="Clear recently played">Clear</button></div><div id="recent-list" class="library-list"></div></section>
     <section class="card"><h3>♥ Favorites together</h3><div id="fav-list" class="library-list"></div></section>
     <section class="card"><div class="row between"><h3>Playlists</h3><button id="btn-new-playlist">＋ New</button></div><div id="playlist-list" class="library-list"></div></section>
+      <section class="card">
+        <h3>📦 Bucket list</h3>
+        <div id="bucket-list" class="library-list"></div>
+        <button id="btn-new-bucket" class="primary mini">＋ New bucket list item</button>
+      </section>
+      <section class="card">
+        <h3>📊 Shared stats</h3>
+        <div id="stats-display" class="library-list"></div>
+        <button id="btn-stats-refresh" class="mini">Refresh</button>
+      </section>
+      <section class="card">
+        <h3>🎲 This or That</h3>
+        <div id="tot-banner" class="card hidden">
+          <p class="dim">What's better?</p>
+          <div class="row between" id="tot-question-row">
+            <div class="dim" id="tot-question"></div>
+            <div class="dim" id="tot-answer-a"></div>
+            <div class="dim" id="tot-answer-b"></div>
+          </div>
+          <div class="row between" id="tot-answer-row" class="hidden">
+            <button id="tot-answer-a-btn" class="mini">A</button>
+            <button id="tot-answer-b-btn" class="mini">B</button>
+          </div>
+        </div>
+      </section>
     <div class="card now-card">
       <h3 class="dim">Now playing on your device</h3>
       <div id="embed-wrap" class="hidden"><iframe id="embed-frame" title="Shared link player" allow="autoplay; encrypted-media; fullscreen"></iframe></div>
