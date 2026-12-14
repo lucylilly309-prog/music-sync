@@ -1,6 +1,6 @@
 /* SyncPair service worker: network-first for the app shell, with the last good copy as an offline fallback.
    It never touches /api, /music, /health or the Socket.IO transport, so sync and audio behave exactly as before. */
-const VERSION = 'syncpair-v26';
+const VERSION = 'syncpair-v27';
 const SHELL = ['/', '/app.js', '/style.css', '/embed.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/socket.io/socket.io.js'];
 const SHELL_SET = new Set(SHELL);
 

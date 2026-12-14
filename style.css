@@ -186,10 +186,6 @@ details[open]>summary::after{transform:rotate(90deg)}
 :root[data-bg=glow] body{background:radial-gradient(ellipse at 50% 0,color-mix(in srgb,var(--accent) 34%,transparent),transparent 60%),radial-gradient(ellipse at 50% 100%,color-mix(in srgb,var(--accent2) 30%,transparent),transparent 55%),var(--bg);background-attachment:fixed}
 :root[data-density=compact] .card{padding:12px}:root[data-density=compact] #screen-home{gap:8px}
 :root[data-motion=off] *,:root[data-motion=off] *::before{animation:none!important;transition:none!important}
-:root[data-anniversary=on] .anniversary-display { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
-:root[data-stats=on] .stats-display { background: color-mix(in srgb, var(--accent2) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
-:root[data-bucket=on] .bucket-display { background: color-mix(in srgb, var(--accent2) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
-:root[data-tot=on] .tot-display { background: color-mix(in srgb, var(--accent) 15%, transparent); border-radius: 12px; padding: 6px 10px; margin: 6px 0; font-weight: 600; color: var(--on-accent); }
 @media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media(max-width:420px){.library-tools{grid-template-columns:1fr}.volume-control{width:100%;justify-content:center}}
 
@@ -202,3 +198,34 @@ details[open]>summary::after{transform:rotate(90deg)}
 /* nothing decorative may sit on top of the video */
 .now-card::before,.now-card::after,#embed-wrap::before,#embed-wrap::after{content:none!important}
 #embed-wrap{isolation:isolate}
+
+/* ===== clock + meeting countdown ===== */
+.clock-face{display:flex;flex-direction:column;align-items:center;gap:2px;margin-bottom:10px}
+#clock-time{font-size:2.3rem;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;background:linear-gradient(120deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.meet-count{display:flex;justify-content:center;gap:8px;margin:12px 0 8px}
+.cd-unit{min-width:62px;padding:10px 6px 8px;border-radius:16px;background:color-mix(in srgb,var(--surface2) 80%,transparent);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;transition:border-color .3s,box-shadow .3s}
+.cd-unit b{font-size:1.7rem;font-variant-numeric:tabular-nums;line-height:1}
+.cd-unit i{font-style:normal;font-size:.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;margin-top:4px}
+.meet-count.soon .cd-unit{border-color:var(--accent);box-shadow:0 0 22px var(--glow)}
+.meet-count.now .cd-unit{border-color:var(--accent);animation:cbPulse 1.4s ease-in-out infinite}.meet-count.now .cd-unit b{color:var(--accent)}
+@keyframes cbPulse{50%{box-shadow:0 0 26px var(--glow);transform:scale(1.04)}}
+#meet-edit{margin-top:10px}#meet-edit summary{cursor:pointer;font-weight:650;padding:6px 0;color:var(--accent)}
+.meet-form{display:grid;gap:8px;margin-top:8px}.meet-form .row{justify-content:center;gap:8px}
+
+/* ===== cute corner companion ===== */
+#corner-buddy{position:fixed;top:max(8px,env(safe-area-inset-top));right:8px;z-index:35;width:48px;height:48px;padding:0;border-radius:50%;cursor:pointer;display:grid;place-items:center;
+  border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));background:color-mix(in srgb,var(--surface) 82%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 0 4px color-mix(in srgb,var(--accent) 10%,transparent);transition:transform .15s}
+#corner-buddy:active{transform:scale(.92)}
+.cb-face{position:relative;font-size:26px;line-height:1;display:block}
+#corner-buddy[data-mood=jam] .cb-face{animation:cbBounce .7s ease-in-out infinite alternate}
+#corner-buddy[data-mood=love] .cb-face{animation:cbSway 3s ease-in-out infinite}
+#corner-buddy[data-mood=sleepy] .cb-face::after{content:"z z";position:absolute;top:-8px;right:-8px;font-size:11px;letter-spacing:2px;color:var(--accent);animation:cbZ 2.4s ease-in-out infinite}
+.cb-bubble{position:absolute;top:56px;right:0;width:max-content;max-width:210px;padding:9px 12px;border-radius:16px 4px 16px 16px;background:var(--surface2);border:1px solid var(--accent);font-size:.82rem;line-height:1.3;color:var(--ink);text-align:left;opacity:0;transform:translateY(-6px) scale(.95);pointer-events:none;transition:opacity .25s,transform .25s var(--ease)}
+.cb-bubble.show{opacity:1;transform:none}
+.cb-heart{position:absolute;left:50%;top:50%;font-size:15px;color:var(--accent);pointer-events:none;animation:cbHeart 1.1s ease-out forwards}
+@keyframes cbBounce{to{transform:translateY(-4px) rotate(6deg)}}
+@keyframes cbSway{50%{transform:rotate(-8deg) scale(1.06)}}
+@keyframes cbZ{0%,100%{opacity:.2;transform:translateY(2px)}50%{opacity:1;transform:translateY(-4px)}}
+@keyframes cbHeart{from{opacity:1;transform:translate(-50%,-50%)}to{opacity:0;transform:translate(calc(-50% + var(--dx)),-70px) scale(1.4)}}
+#screen-home>header{padding-right:58px}

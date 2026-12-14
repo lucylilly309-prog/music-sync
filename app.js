@@ -18,13 +18,13 @@ let library = [], serverOffset = 0, isApplyingRemote = false;
 let seekDragging = false, lastLocalControlAt = 0;
 let lastCorrection = 0, wantPlaying = false, lastPlayCmd = 0, playRetries = 0;
 let recent = [], lastRecent = { id: null, at: 0 };
-let shared = { favorites: [], playlists: [], notes: [], roomName: '', queue: [] }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
+let shared = { favorites: [], playlists: [], notes: [], roomName: '', queue: [], nextMeet: null, anniversary: null, stats: {}, bucketList: [] }, queue = null, lastListId = null, pendingItem = null, suggestion = null;
 let shuffleOn = false, repeatMode = 'off', sleepDeadline = 0, sleepAtTrackEnd = false, sleepInterval = null;
 let latencyMs = 0; try { latencyMs = Math.max(-500, Math.min(1500, Number(localStorage.getItem('syncpair-latency')) || 0)); } catch {}
 let wasDown = false;
 let noteDraft = ''; // text typed in the note box; survives re-renders of the partner card
 
-const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [], anniversary: s.anniversary || null, stats: s.stats || { listens: 0, songsShared: 0, longestMs: 0, lastSessionAt: null }, bucketList: s.bucketList || [], thisOrThat: s.thisOrThat || {} });
+const sharedFrom = s => ({ favorites: s.favorites || [], playlists: s.playlists || [], notes: s.notes || [], roomName: s.roomName || '', queue: s.queue || [], nextMeet: s.nextMeet || null, anniversary: s.anniversary || null, stats: s.stats || {}, bucketList: s.bucketList || [] });
 
 // Non-blocking message (replaces notify(), which freezes the page and the audio UI on phones).
 let toastTimer = null;
@@ -222,7 +222,7 @@ function connectMine(token) {
   socket.on('connect', () => { window._authFailCount = 0; if (wasDown) { wasDown = false; notify('Back online.'); refreshLibrary().catch(() => {}); } refreshShared(); socket.emit('recent:get', {}, r => { if (r?.ok) { recent = r.recent; renderRecent(); } }); });
   socket.on('library:changed', () => refreshLibrary().catch(() => {}));
   socket.on('recent:update', r => { recent = r.recent || []; renderRecent(); });
-  socket.on('shared:update', st => { shared = sharedFrom(st); renderShared(); renderLibrary(); renderPartnerCard(); });
+  socket.on('shared:update', st => { shared = sharedFrom(st); renderAllShared(); });
   socket.on('track:suggest', s => { suggestion = s; renderSuggestBanner(); });
   socket.on('connect_error', err => {
     // The server no longer knows this token (data reset, or a different server).
@@ -328,8 +328,9 @@ function renderPartnerCard() {
     socket.emit('note:add', { text }, result => {
       send.disabled = false;
       if (!result?.ok) { notify(result?.error || 'Could not leave your note.'); return; }
-      input.value = ''; noteDraft = '';
-      input.placeholder = 'Your note is on their profile ♡';
+      noteDraft = '';
+      const live = $('#partner-card .profile-note-composer textarea') || input;
+      live.value = ''; live.placeholder = 'Your note is on their profile ♡';
     });
   };
   composeFoot.append(hint, send); composer.append(input, composeFoot); wall.append(composer);
@@ -706,7 +707,8 @@ $('#chat-send').onclick = sendChat; $('#chat-inp').addEventListener('keydown', e
 const keyOf = i => i.trackId || ('ext:' + ((i.title || '').trim() + '|' + (i.artist || '').trim()).toLowerCase());
 const isFav = i => shared.favorites.some(f => f.key === keyOf(i));
 function mini(text, title, onclick) { const b = document.createElement('button'); b.className = 'mini'; if (ICONS[text]) b.innerHTML = icon(text); else b.textContent = text; b.title = title; b.setAttribute('aria-label', title); b.onclick = onclick; return b; }
-function refreshShared() { if (!socket?.connected) return; socket.emit('shared:get', {}, r => { if (r?.ok) { shared = sharedFrom(r); renderShared(); renderLibrary(); renderPartnerCard(); } }); }
+function refreshShared() { if (!socket?.connected) return; socket.emit('shared:get', {}, r => { if (r?.ok) { shared = sharedFrom(r); renderAllShared(); } }); }
+function renderAllShared() { [renderShared, renderLibrary, renderPartnerCard, renderMeet].forEach(fn => { try { fn(); } catch (error) { console.error(fn.name + ' failed:', error); } }); }
 function toggleFav(item) { socket.emit('fav:toggle', { item }, r => { if (!r?.ok) notify(r?.error || 'Could not update favorites.'); }); }
 function inviteToListen(item, positionMs = 0) {
   socket.emit('track:invite', { item }, r => {
@@ -851,6 +853,12 @@ function syncRoomName() {
   if (room && document.activeElement !== room) room.value = name;
   if (title) title.textContent = name;
 }
+function anniversaryInfo(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || ''); if (!m) return null;
+  const start = new Date(+m[1], m[2] - 1, +m[3]), now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const next = new Date(today.getFullYear(), start.getMonth(), start.getDate()); if (next < today) next.setFullYear(today.getFullYear() + 1);
+  return { daysTogether: Math.max(0, Math.round((today - start) / 864e5)), daysToNext: Math.round((next - today) / 864e5), nextAnniversary: next.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) };
+}
 function renderAnniversary() {
   const date = $('#anniversary-date');
   const days = $('#days-together-display');
@@ -858,9 +866,9 @@ function renderAnniversary() {
   if (!date) return;
   const ann = shared.anniversary || '';
   if (date && document.activeElement !== date) date.value = ann;
-  const annObj = shared.anniversary ? coupleStats({ data: shared }).daysTogether : null;
+  const info = anniversaryInfo(shared.anniversary), annObj = info ? info.daysTogether : null;
   if (days) days.textContent = annObj ? `Days together: ${annObj}` : 'Days together: —';
-  if (nextAnn) nextAnn.textContent = coupleStats({ data: shared }).nextAnniversary ? `Next anniversary: ${coupleStats({ data: shared }).nextAnniversary}` : 'Next anniversary: —';
+  if (nextAnn) nextAnn.textContent = info ? `Next anniversary: ${info.nextAnniversary} (in ${info.daysToNext} days)` : 'Next anniversary: —';
 }
 function renderBucket() {
   const box = $('#bucket-list'); if (!box) return; box.replaceChildren();
@@ -1117,7 +1125,7 @@ $('#btn-clear-recent').onclick = () => { if (recent.length && confirm('Clear you
   const nowCard = $('.now-card'), partnerCard = $('#partner-card');
   if (nowCard && partnerCard) partnerCard.after(nowCard); // the player is the hero: right under your partner
   const groups = {
-    home: [partnerCard, nowCard, $('#queue-card'), top($('#recent-list'))],
+    home: [partnerCard, $('#meet-card'), nowCard, $('#queue-card'), top($('#recent-list'))],
     library: [$('.library-card'), top($('#sug-title'))],
     lists: [top($('#fav-list')), top($('#playlist-list'))],
     style: [$('.theme-panel'), $('#sync-card')],
@@ -1226,4 +1234,88 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') window.addEve
   range.addEventListener('input', () => { latencyMs = Number(range.value) || 0; try { localStorage.setItem('syncpair-latency', String(latencyMs)); } catch {} paint(); });
   $('#latency-reset')?.addEventListener('click', () => { range.value = '0'; range.dispatchEvent(new Event('input')); });
   paint();
+})();
+
+
+// ---- Clock + shared countdown to your next meeting (both phones count down to the same moment) ----
+const pad2 = n => String(n).padStart(2, '0');
+let meetBuilt = false;
+function toLocalInput(ms) { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function buildMeet() {
+  const box = $('#meet-count'); if (!box || meetBuilt) return; meetBuilt = true;
+  [['d', 'days'], ['h', 'hours'], ['m', 'min'], ['s', 'sec']].forEach(([key, label]) => {
+    const unit = document.createElement('span'); unit.className = 'cd-unit';
+    const n = document.createElement('b'); n.dataset.u = key; n.textContent = '00';
+    const l = document.createElement('i'); l.textContent = label; unit.append(n, l); box.append(unit);
+  });
+}
+function renderMeet() {
+  buildMeet(); const m = shared.nextMeet, title = $('#meet-title'), at = $('#meet-at');
+  if (title && document.activeElement !== title) title.value = m?.title || '';
+  if (at && document.activeElement !== at) at.value = m ? toLocalInput(m.at) : '';
+  $('#meet-clear')?.classList.toggle('hidden', !m);
+  const when = $('#meet-when');
+  if (when) when.textContent = m
+    ? `${m.title ? m.title + ' · ' : ''}${new Date(m.at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}${m.setBy ? ' · set by ' + m.setBy : ''}`
+    : 'No meeting set yet. Tap below to pick a date ♡';
+  tickMeet();
+}
+function tickMeet() {
+  const now = new Date(), time = $('#clock-time'), date = $('#clock-date');
+  if (time) time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  if (date) { const text = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }); if (date.textContent !== text) date.textContent = text; }
+  const box = $('#meet-count'); if (!box || !meetBuilt) return;
+  const m = shared.nextMeet, diff = m ? m.at - now.getTime() : 0, label = $('#meet-label');
+  box.classList.toggle('hidden', !m); box.classList.toggle('soon', !!m && diff > 0 && diff < 864e5); box.classList.toggle('now', !!m && diff <= 0);
+  if (!m) { label.textContent = 'Counting down to your next time together'; return; }
+  const left = Math.max(0, diff), v = { d: Math.floor(left / 864e5), h: Math.floor(left % 864e5 / 36e5), m: Math.floor(left % 36e5 / 6e4), s: Math.floor(left % 6e4 / 1e3) };
+  box.querySelectorAll('b').forEach(b => { const x = pad2(v[b.dataset.u]); if (b.textContent !== x) b.textContent = x; });
+  label.textContent = diff <= 0 ? (diff > -36e5 ? "It's time! ♡" : 'Hope it was lovely ♡ Set the next one below') : diff < 864e5 ? 'Almost there. Today is the day ♡' : 'Counting down to your next time together';
+}
+$('#meet-save')?.addEventListener('click', () => {
+  const value = $('#meet-at').value, at = new Date(value).getTime();
+  if (!value || !Number.isFinite(at)) return notify('Pick a date and time first.');
+  if (at < Date.now()) return notify('Pick a time in the future ♡');
+  if (!socket?.connected) return notify('Connect and pair with your partner first.');
+  socket.emit('meet:set', { at, title: $('#meet-title').value.trim() }, r => {
+    if (!r?.ok) return notify(r?.error || 'Could not save.');
+    notify('Saved for both of you ♡'); $('#meet-edit').open = false;
+  });
+});
+$('#meet-clear')?.addEventListener('click', () => socket?.emit('meet:clear', {}, r => { if (!r?.ok) notify(r?.error || 'Could not clear.'); }));
+setInterval(tickMeet, 1000); renderMeet();
+
+// ---- Cute corner: a little companion that naps, sways when your person is around, and bops when music plays ----
+(function initCornerBuddy() {
+  const home = $('#screen-home'); if (!home) return;
+  const buddy = document.createElement('button'); buddy.id = 'corner-buddy'; buddy.className = 'hidden'; buddy.setAttribute('aria-label', 'Tap your little companion');
+  const face = document.createElement('span'), bubble = document.createElement('span'); face.className = 'cb-face'; bubble.className = 'cb-bubble';
+  buddy.append(face, bubble); document.body.append(buddy);
+  const faces = { jam: '😸', love: '🥰', sleepy: '😴' };
+  const mood = () => (player.track && player.playing ? 'jam' : partnerOnline ? 'love' : 'sleepy');
+  let last = '', hideTimer = null;
+  function paint() {
+    const show = !home.classList.contains('hidden'); buddy.classList.toggle('hidden', !show); if (!show) return;
+    const m = mood(); if (m !== last) { last = m; buddy.dataset.mood = m; face.textContent = faces[m]; }
+  }
+  function say() {
+    const who = partner?.name || 'your person', meet = shared.nextMeet, diff = meet ? meet.at - Date.now() : 0, m = mood();
+    if (meet && diff > 0 && diff < 864e5) return `Today's the day! Go see ${who} ♡`;
+    if (meet && diff > 0) return `${Math.ceil(diff / 864e5)} more sleeps until ${who} ♡`;
+    const pools = {
+      jam: ['This one is a bop ♫', 'Headphones on, world off 🎧', '*happy wiggle*'],
+      love: [`${who} is around. Say hi ♡`, 'Two hearts, one playlist', 'Leave a little note 💌'],
+      sleepy: ['zzz… play something?', 'Wake me when the music starts', 'Dreaming of duets…'],
+    }[m];
+    return pools[Math.floor(Math.random() * pools.length)];
+  }
+  buddy.addEventListener('click', () => {
+    bubble.textContent = say(); bubble.classList.add('show'); clearTimeout(hideTimer); hideTimer = setTimeout(() => bubble.classList.remove('show'), 3200);
+    for (let i = 0; i < 6; i++) {
+      const heart = document.createElement('span'); heart.className = 'cb-heart'; heart.textContent = '♡';
+      heart.style.setProperty('--dx', (Math.random() * 70 - 35) + 'px'); heart.style.animationDelay = (i * 60) + 'ms';
+      buddy.append(heart); setTimeout(() => heart.remove(), 1300);
+    }
+  });
+  paint(); setInterval(paint, 1000);
 })();
