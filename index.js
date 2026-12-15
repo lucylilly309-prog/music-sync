@@ -199,8 +199,20 @@ const STATIC_FILES = {
   '/sw.js': ['sw.js', 'application/javascript'],
   '/icon-192.png': ['icon-192.png'], '/icon-512.png': ['icon-512.png'], '/apple-touch-icon.png': ['apple-touch-icon.png'],
 };
+// Deploy sanity check. The phone-app wrapper (app-shell/) has its own index.html, package.json and README.md, and uploading
+// the files flat lets its one-line "Loading SyncPair…" page overwrite the real app page. Say so loudly instead of serving a blank screen.
+const appPageOk = () => { try { return fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').includes('id="screen-home"'); } catch { return false; } };
+const WRONG_PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SyncPair: wrong index.html</title>
+<body style="font-family:system-ui,sans-serif;background:#120e18;color:#fff;max-width:34rem;margin:12vh auto;padding:0 1.2rem;line-height:1.5">
+<h1>The server is running, but <code>index.html</code> is not the SyncPair app page</h1>
+<p>The file in your repository root looks like the one-line placeholder from the phone-app wrapper (<code>app-shell/www/index.html</code>), which overwrote the real page when the files were uploaded together.</p>
+<p><b>Fix:</b> replace <code>index.html</code> (and check <code>package.json</code>) in the repository root with the ones from the <code>syncpair-server</code> download, then redeploy.</p></body>`;
+if (!appPageOk()) console.error('FATAL SETUP ERROR: index.html is not the SyncPair app page (is it the placeholder from app-shell/www?). Replace it with the real one from the syncpair-server download.');
 for (const [route, [file, type]] of Object.entries(STATIC_FILES)) {
-  app.get(route, (_req, res) => { if (type) res.type(type); if (route === '/sw.js') res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(ROOT, file)); });
+  app.get(route, (_req, res) => {
+    if (route === '/' && !appPageOk()) return res.status(500).type('html').send(WRONG_PAGE);
+    if (type) res.type(type); if (route === '/sw.js') res.setHeader('Cache-Control', 'no-cache'); res.sendFile(path.join(ROOT, file));
+  });
 }
 const server = http.createServer(app);
 const io = new Server(server);
